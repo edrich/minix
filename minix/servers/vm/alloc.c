@@ -29,8 +29,15 @@
 #include "sanitycheck.h"
 #include "memlist.h"
 
+#if defined(__x86_64__)
+/* Number of physical pages that the kernel's direct map covers (64GB, see
+ * KERNEL_DMAP_GB in the kernel); it does not report any memory beyond that.
+ */
+#define NUMBER_PHYSICAL_PAGES (int)(0x1000000000ULL/VM_PAGE_SIZE)
+#else
 /* Number of physical pages in a 32-bit address space */
 #define NUMBER_PHYSICAL_PAGES (int)(0x100000000ULL/VM_PAGE_SIZE)
+#endif
 #define PAGE_BITMAP_CHUNKS BITMAP_CHUNKS(NUMBER_PHYSICAL_PAGES)
 static bitchunk_t free_pages_bitmap[PAGE_BITMAP_CHUNKS];
 #define PAGE_CACHE_MAX 10000
@@ -366,7 +373,12 @@ void memstats(int *nodes, int *pages, int *largest)
 	}
 }
 
-static int findbit(int low, int startscan, int pages, int memflags, int *len)
+/* Returns the first page of a free range, or NO_MEM. The return type must
+ * be wide enough to hold NO_MEM unchanged: as an int it would come back as
+ * -2, which is not NO_MEM once widened to a 64-bit phys_bytes.
+ */
+static phys_bytes findbit(int low, int startscan, int pages, int memflags,
+	int *len)
 {
 	int run_length = 0, i;
 	int freerange_start = startscan;
@@ -414,6 +426,17 @@ static phys_bytes alloc_pages(int pages, int memflags)
 		maxpage = boundary16 - 1;
 	else if(memflags & PAF_LOWER1MB)
 		maxpage = boundary1 - 1;
+#if defined(__x86_64__)
+	else if(memflags & PAF_CONTIG) {
+		/* Contiguous memory is what drivers give devices for DMA, and
+		 * many devices and drivers take only 32-bit addresses: keep it
+		 * below 4GB.
+		 */
+		phys_bytes boundary4g = 0x100000000ULL / VM_PAGE_SIZE;
+		if(maxpage >= boundary4g)
+			maxpage = boundary4g - 1;
+	}
+#endif
 	else {
 		/* no position restrictions: check page cache */
 		if(pages == 1) {

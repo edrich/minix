@@ -221,8 +221,10 @@ prepare_vir_vec(endpoint_t endpt, struct vumap_vir *vir, iovec_s_t *iv,
 			return EINVAL;
 		}
 
+		/* For SELF, the I/O vector holds addresses (an iovec_t)
+		 * rather than grants: read the full-width address. */
 		if (endpt == SELF)
-			vir[i].vv_addr = (vir_bytes)iv[i].iov_grant;
+			vir[i].vv_addr = ((iovec_t *) iv)[i].iov_addr;
 		else
 			vir[i].vv_grant = iv[i].iov_grant;
 
@@ -281,7 +283,7 @@ virtio_blk_transfer(devminor_t minor, int write, u64_t position,
 	 * needs to be sector (512 byte) aligned...
 	 */
 	if (position % VIRTIO_BLK_BLOCK_SIZE) {
-		dprintf(("Non sector-aligned access %016llx", position));
+		dprintf(("Non sector-aligned access %016llx", (unsigned long long)position));
 		return EINVAL;
 	}
 
@@ -368,7 +370,7 @@ virtio_blk_transfer(devminor_t minor, int write, u64_t position,
 
 	/* Error path */
 	dprintf(("ERROR status=%02x sector=%llu len=%lx cnt=%d op=%s t=%d",
-		 mystatus(tid), sector, size, pcnt,
+		 mystatus(tid), (unsigned long long)sector, size, pcnt,
 		 write ? "write" : "read", tid));
 
 	return virtio_blk_status2error(mystatus(tid));

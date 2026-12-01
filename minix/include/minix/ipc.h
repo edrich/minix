@@ -70,7 +70,8 @@ _ASSERT_MSG_SIZE(mess_4);
 typedef struct {
 	int m7i1, m7i2, m7i3, m7i4, m7i5;
 	char *m7p1, *m7p2;
-	uint8_t padding[28];
+	vir_bytes m7v1;
+	uint8_t padding[24];
 } mess_7;
 _ASSERT_MSG_SIZE(mess_7);
 
@@ -2383,8 +2384,8 @@ typedef struct {
 	dev_t dev;
 	ino_t ino;
 	endpoint_t who;
-	u32_t vaddr;
-	u32_t len;
+	vir_bytes vaddr;	/* same size as u32_t on ILP32 */
+	vir_bytes len;
 	u32_t flags;
 	u32_t fd;
 	u16_t clearend;
@@ -2680,12 +2681,13 @@ typedef struct noxfer_message {
 		mess_vmmcp		m_vmmcp;
 		mess_vmmcp_reply	m_vmmcp_reply;
 
-		u8_t size[56];	/* message payload may have 56 bytes at most */
+		/* message payload may have this many bytes at most */
+		u8_t size[_MSG_PAYLOAD_SIZE];
 	};
 } message __ALIGNED(16);
 
 /* Ensure the complete union respects the IPC assumptions. */
-typedef int _ASSERT_message[/* CONSTCOND */sizeof(message) == 64 ? 1 : -1];
+typedef int _ASSERT_message[/* CONSTCOND */sizeof(message) == _MSG_SIZE ? 1 : -1];
 
 /* The following defines provide names for useful members. */
 #define m1_i1  m_m1.m1i1
@@ -2727,6 +2729,7 @@ typedef int _ASSERT_message[/* CONSTCOND */sizeof(message) == 64 ? 1 : -1];
 #define m7_i5  m_m7.m7i5
 #define m7_p1  m_m7.m7p1
 #define m7_p2  m_m7.m7p2
+#define m7_v1  m_m7.m7v1
 
 #define m9_l1  m_m9.m9l1
 #define m9_l2  m_m9.m9l2

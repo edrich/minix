@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# x86_qemu.py - headless MINIX i386 QEMU test harness
+# x86_qemu.py - headless MINIX i386/amd64 QEMU test harness
 #
 # Boots minix_x86.img in QEMU via the multiboot path (kernel + modules from
 # the release staging dir), redirects the MINIX console to a serial unix
@@ -17,12 +17,21 @@
 #
 # Options:
 #   --image PATH      boot disk image        (default: minix_x86.img in repo root)
-#   --bootdir PATH    dir with kernel + mod* (default: ../obj.docker.i386 or ../obj.i386 destdir .temp)
+#   --arch ARCH       i386 (default) or amd64: QEMU binary, objdir, image
+#   --bootdir PATH    dir with kernel + mod* (default: ../obj.docker.<arch> or ../obj.<arch> destdir .temp)
+#   --diskboot        boot through the image's own boot loader (bootxx +
+#                     boot_monitor + boot.cfg) instead of loading the kernel
+#                     and modules with QEMU's -kernel/-initrd.  SeaBIOS
+#                     mirrors the BIOS console to the serial port (fw_cfg
+#                     etc/sercon-port), so the harness picks "Drop to boot
+#                     prompt" in the menu and types the boot command
+#                     (kernel and modules from /boot/minix_default)
 #   --payload DIR     directory whose contents are put on the ext2 test disk
 #   --cmd CMD         shell command to run in the guest (repeatable); each
 #                     command's exit status is checked
 #   --expect TEXT     literal text that must appear in guest output (repeatable)
 #   --timeout SEC     overall timeout        (default: 240)
+#   --mem MB          guest memory           (default: 256)
 #   --screendump PPM  take a VGA screendump after the gate, before poweroff
 #   --log FILE        serial log destination (default: x86_qemu.log)
 #   --persist         write guest changes to the image itself; by default
@@ -72,15 +81,21 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Docker-built objdir is canonical since the docker/ workflow; fall back to a
-# host build if that's what exists.
-for _cand in ("obj.docker.i386", "obj.i386"):
-    _p = os.path.normpath(os.path.join(REPO, "..", _cand))
-    if os.path.isdir(_p):
-        OBJ = _p
-        break
-else:
-    OBJ = os.path.normpath(os.path.join(REPO, "..", "obj.docker.i386"))
+# Per architecture: QEMU binary, default image name.
+ARCHES = {
+    "i386": ("qemu-system-i386", "minix_x86.img"),
+    "amd64": ("qemu-system-x86_64", "minix_amd64.img"),
+}
+
+
+def default_obj(arch):
+    """Docker-built objdir is canonical since the docker/ workflow; fall
+    back to a host build if that's what exists."""
+    for cand in (f"obj.docker.{arch}", f"obj.{arch}"):
+        p = os.path.normpath(os.path.join(REPO, "..", cand))
+        if os.path.isdir(p):
+            return p
+    return os.path.normpath(os.path.join(REPO, "..", f"obj.docker.{arch}"))
 
 GUEST_DRIVER = """\
 #!/bin/sh
@@ -128,9 +143,12 @@ class QemuMinix:
         a = self.args
         bootdir = a.bootdir
         kernel = os.path.join(bootdir, "kernel")
-        mods = sorted(f for f in os.listdir(bootdir) if f.startswith("mod"))
-        if not os.path.exists(kernel) or not mods:
-            fail(f"bootdir {bootdir} lacks kernel/mod* files")
+        if a.diskboot:
+            mods = []
+        else:
+            mods = sorted(f for f in os.listdir(bootdir) if f.startswith("mod"))
+            if not os.path.exists(kernel) or not mods:
+                fail(f"bootdir {bootdir} lacks kernel/mod* files")
         initrd = ",".join(mods)
 
         sockdir = tempfile.mkdtemp(prefix="x86_qemu-")
@@ -150,27 +168,38 @@ class QemuMinix:
                       "-device", "virtio-blk-pci,drive=testdisk"]
 
         cmd = [
-            "qemu-system-i386",
+            ARCHES[a.arch][0],
             "-machine", "pc",
-            "-m", "256",
+            "-m", str(a.mem),
             "-vga", "std",
             "-display", "none",
             "-no-reboot",
             "-serial", f"unix:{sersock},server=on,wait=off",
             "-monitor", f"unix:{monsock},server=on,wait=off",
-            "-kernel", kernel,
-            "-initrd", initrd,
-            "-append", append,
             "-drive", f"file={a.image},format=raw,if=ide,index=0,media=disk"
                       + ("" if a.persist else ",snapshot=on"),
         ] + extra
+        if a.diskboot:
+            # SeaBIOS serial console: BIOS text output (the boot loader's
+            # menu and prompt) is copied to COM1 and COM1 input is fed to
+            # the BIOS keyboard.  The fw_cfg file holds the port, binary.
+            port = os.path.join(sockdir, "sercon-port")
+            with open(port, "wb") as f:
+                f.write((0x3f8).to_bytes(2, "little"))
+            cmd += ["-fw_cfg", f"name=etc/sercon-port,file={port}"]
+            # start paused: output before the harness connects to the
+            # serial socket is lost, and the menu appears within a second
+            cmd += ["-S"]
+            self.boot_args = append
+        else:
+            cmd += ["-kernel", kernel, "-initrd", initrd, "-append", append]
         if a.net:
             # user-mode (slirp) network: guest 10.0.2.15, gateway 10.0.2.2,
             # DNS 10.0.2.3.  The guest autostarts the e1000 driver (PCI
             # detection in /usr/etc/rc); the interface still needs
             # configuring, e.g. `dhcpcd -qM -4 em0` (see netconf(8)).
             cmd += ["-netdev", "user,id=net0",
-                    "-device", "e1000,netdev=net0"]
+                    "-device", f"{a.nic},netdev=net0"]
         accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
         cmd += ["-accel", accel]
 
@@ -182,6 +211,8 @@ class QemuMinix:
         self.monsock = monsock
         self.serial = self._connect(sersock)
         self.serial.settimeout(0.5)
+        if a.diskboot:
+            self.monitor_cmd("cont", wait=0.3)
 
     def qemu_died(self):
         self.qemu.wait(timeout=2)
@@ -285,6 +316,30 @@ class QemuMinix:
 
     def send(self, text):
         self.serial.sendall(text.encode())
+
+    def boot_from_disk(self, timeout):
+        """--diskboot: drive the boot loader over the SeaBIOS serial console:
+        leave its menu for the boot prompt, then load the default kernel and
+        modules with the harness's kernel arguments."""
+        menu = re.compile(r"(\d+)\. Drop to boot prompt")
+        self.wait_re(menu.pattern, timeout, "boot menu")
+        self.wait_for("Choose an option", timeout, "boot menu prompt")
+        self.send(menu.search(self.buf).group(1))
+        self.wait_re(r"[\r\n]> ", timeout, "boot prompt")
+        # Two lines: older boot monitors read at most 79 characters a line.
+        for line in ("load_mods /boot/minix_default/mod*",
+                     "multiboot /boot/minix_default/kernel " + self.boot_args):
+            for ch in line:
+                # The BIOS console polls the UART and drops characters that
+                # arrive faster than it reads them: wait for each echo.
+                mark = len(self.buf)
+                self.send(ch)
+                end = time.time() + 2
+                while ch not in self.buf[mark:] and time.time() < end:
+                    self.pump(0.05)
+            self.send("\r")
+            if line.startswith("load_mods"):
+                self.wait_re(r"[\r\n]> ", timeout, "boot prompt after load_mods")
 
     def login(self, timeout):
         """Wait for getty's login prompt and log in as root, tolerating
@@ -423,6 +478,8 @@ class QemuMinix:
         deadline = time.time() + args.timeout
         left = lambda: max(1.0, deadline - time.time())
         try:
+            if args.diskboot:
+                self.boot_from_disk(left())
             self.login(left())
             self.send("export TERM=vt100; export PATH=/sbin:/bin:/usr/sbin:/usr/bin\r")
             time.sleep(0.5)
@@ -500,14 +557,23 @@ class QemuMinix:
 def main():
     ap = argparse.ArgumentParser(
         prog="x86_qemu.py",
-        description="Headless MINIX i386 QEMU test harness (see header comment).")
-    ap.add_argument("--image", default=os.path.join(REPO, "minix_x86.img"))
+        description="Headless MINIX i386/amd64 QEMU test harness (see header comment).")
+    ap.add_argument("--arch", choices=sorted(ARCHES), default="i386",
+                    help="guest architecture (selects QEMU, objdir, image)")
+    ap.add_argument("--image",
+                    help="disk image (default: minix_x86.img, "
+                         "minix_amd64.img for --arch amd64)")
     ap.add_argument("--bootdir",
-                    default=os.path.join(OBJ, "destdir.i386", "boot", "minix", ".temp"))
+                    help="dir with kernel + mod* (default: the objdir's "
+                         "destdir.<arch>/boot/minix/.temp)")
+    ap.add_argument("--diskboot", action="store_true",
+                    help="boot via the image's boot loader, not -kernel")
     ap.add_argument("--payload")
     ap.add_argument("--cmd", action="append", default=[])
     ap.add_argument("--expect", action="append", default=[])
     ap.add_argument("--timeout", type=int, default=240)
+    ap.add_argument("--mem", type=int, default=256,
+                    help="guest memory in MB (default 256)")
     ap.add_argument("--screendump")
     ap.add_argument("--log", default="x86_qemu.log")
     ap.add_argument("--keep", action="store_true")
@@ -517,17 +583,26 @@ def main():
     ap.add_argument("--raw", action="store_true",
                     help="run --cmd directly on the login shell; no test disk")
     ap.add_argument("--net", action="store_true",
-                    help="attach an e1000 NIC on QEMU user-mode networking")
+                    help="attach a NIC on QEMU user-mode networking")
+    ap.add_argument("--nic", default="e1000",
+                    help="QEMU NIC model for --net (default e1000; also "
+                         "virtio-net-pci, rtl8139, pcnet, ne2k_pci, i82557b)")
     ap.add_argument("--persist", action="store_true",
                     help="write guest changes to the image (default: snapshot)")
     args = ap.parse_args()
+    if args.image is None:
+        args.image = os.path.join(REPO, ARCHES[args.arch][1])
+    if args.bootdir is None:
+        args.bootdir = os.path.join(default_obj(args.arch),
+                                    f"destdir.{args.arch}", "boot", "minix",
+                                    ".temp")
     # qemu runs with cwd=bootdir, so paths it opens itself (the image,
     # monitor screendumps) must not stay relative to the caller's cwd.
     for attr in ("image", "bootdir", "payload", "screendump", "log"):
         if getattr(args, attr):
             setattr(args, attr, os.path.abspath(getattr(args, attr)))
 
-    for tool in ("qemu-system-i386", "mke2fs"):
+    for tool in (ARCHES[args.arch][0], "mke2fs"):
         if shutil.which(tool) is None:
             fail(f"{tool} not found in PATH")
     if not os.path.exists(args.image):

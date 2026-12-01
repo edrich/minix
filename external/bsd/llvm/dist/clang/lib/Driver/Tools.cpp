@@ -7640,6 +7640,9 @@ void minix::Assemble::ConstructJob(Compilation &C, const JobAction &JA,
   case llvm::Triple::x86:
     CmdArgs.push_back("--32");
     break;
+  case llvm::Triple::x86_64:
+    CmdArgs.push_back("--64");
+    break;
   case llvm::Triple::arm:
   case llvm::Triple::armeb:
   case llvm::Triple::thumb:
@@ -7733,9 +7736,18 @@ void minix::Link::ConstructJob(Compilation &C, const JobAction &JA,
   // Many NetBSD architectures support more than one ABI.
   // Determine the correct emulation for ld.
   switch (getToolChain().getArch()) {
+  case llvm::Triple::x86_64:
+    CmdArgs.push_back("-m");
+    CmdArgs.push_back("elf_x86_64_minix");
+    break;
   case llvm::Triple::x86:
     CmdArgs.push_back("-m");
-    CmdArgs.push_back("elf_i386_minix");
+    // -m32 on the x86_64 compiler: its linker has only the plain i386 emulation.
+    if (llvm::Triple(getToolChain().getDriver().DefaultTargetTriple).getArch() ==
+        llvm::Triple::x86_64)
+      CmdArgs.push_back("elf_i386");
+    else
+      CmdArgs.push_back("elf_i386_minix");
 #if 0 /* LSC: Not needed for MINIX but kept to ease comparison with NetBSD. */
     CmdArgs.push_back("elf_i386");
     break;

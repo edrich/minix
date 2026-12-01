@@ -81,15 +81,15 @@ MINIX_TESTS= \
 41 42 43 44 45 46    48 49 50    52 53 54 55 56    58 59 60 \
 61       64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 \
 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 \
-103 104 105
+103 104 105 106
 
 FILES += t84_h_nonexec.sh
 
-.if ${MACHINE_ARCH} == "i386"
+.if ${MACHINE_ARCH} == "i386" || ${MACHINE_ARCH} == "x86_64"
 MINIX_TESTS+= \
                   47          51                57 \
    62
-.endif #  ${MACHINE_ARCH} == "i386"
+.endif #  ${MACHINE_ARCH} == "i386" || ${MACHINE_ARCH} == "x86_64"
 
 .for t in ${MINIX_TESTS}
 PROGS+= test${t}
@@ -113,7 +113,8 @@ LDSTATIC=	-dynamic
 
 LDFLAGS.mod+=	-shared		# make shared object
 
-# Files which have to be compiled with -fPIC
+# Files which have to be compiled with -fPIC.  mod.c also places a
+# constructor in .init_array: test63 checks that ld.elf_so runs it.
 mod.o: mod.c
 	${COMPILE.c} -fPIC ${.IMPSRC}
 

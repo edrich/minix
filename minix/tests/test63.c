@@ -27,7 +27,7 @@ int main (int argc, char *argv[])
   void *dlhandle;
   long (*modf) (long, long *, long);
   int (*modatexit) (long *);
-  long v, *cookie = NULL, cookie2 = 0;
+  long v, *cookie = NULL, *constructed, cookie2 = 0;
   static long exitflag = 0;
   
   start(63);
@@ -38,6 +38,13 @@ int main (int argc, char *argv[])
   }
 
   if(!(dlhandle = dlopen(argv[1], RTLD_LAZY))) e(1);
+
+  /* A shared object's .init_array must run at dlopen(). */
+  if(!(constructed = (long *) dlsym(dlhandle, "modconstructed"))) e(14);
+  if(*constructed <= 0) {
+	fprintf(stderr, "module constructor did not run at dlopen\n");
+	e(15);
+  }
 
   if(!(modf = dlsym(dlhandle, "modfunction"))) e(2);
   if(!(cookie = (long *) dlsym(dlhandle, "cookie"))) e(3);

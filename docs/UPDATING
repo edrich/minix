@@ -1,3 +1,18 @@
+20261129:
+	The amd64 ld.elf_so now processes DT_INIT_ARRAY/DT_FINI_ARRAY, as
+	the i386 loader already does.  Modern compilers put shared-library
+	constructors/destructors there; previously they were silently
+	skipped (pixman, for example, never initialized its implementation
+	chain).  Rebuild and install /usr/libexec/ld.elf_so before running
+	dynamically linked programs built with the out-of-tree toolchain.
+	test63 covers an .init_array entry on both x86 architectures.
+
+20261114:
+	PM/VFS exec messages now carry the ps_strings address in a vir_bytes
+	field, avoiding pointer truncation on amd64.  Rebuild and update PM
+	and VFS together, including the boot image, on all architectures.
+	The libc exec interface and total IPC message size are unchanged.
+
 20261114:
 	libc: write(2) and read(2) on an eventfd follow Linux (a write adds
 	to the counter; it used to be lost unless eventfd_write() was

@@ -420,6 +420,17 @@ check_misc_flags:
 	 */
 	if (!p->p_cpu_time_left)
 		proc_no_time(p);
+
+#if defined(__x86_64__)
+	/* The context a process returns to may have been set by the process
+	 * itself (its stack pointer, at any trap) or through sigreturn and
+	 * ptrace. Returning to a noncanonical instruction pointer would fault
+	 * in the kernel, on the IRETQ. Treat such a context as a fault of
+	 * the process instead.
+	 */
+	if (!arch_user_context_ok(p))
+		cause_sig(proc_nr(p), SIGSEGV);
+#endif
 	/*
 	 * After handling the misc flags the selected process might not be
 	 * runnable anymore. We have to checkit and schedule another one
@@ -450,7 +461,7 @@ check_misc_flags:
 	 */
 	p->p_misc_flags &= ~MF_CONTEXT_SET;
 
-#if defined(__i386__)
+#if defined(__i386__) || defined(__x86_64__)
   	assert(p->p_seg.p_cr3 != 0);
 #elif defined(__arm__)
 	assert(p->p_seg.p_ttbr != 0);
