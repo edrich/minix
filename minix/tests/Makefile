@@ -113,7 +113,8 @@ LDSTATIC=	-dynamic
 
 LDFLAGS.mod+=	-shared		# make shared object
 
-# Files which have to be compiled with -fPIC
+# Files which have to be compiled with -fPIC.  mod.c also places a
+# constructor in .init_array: test63 checks that ld.elf_so runs it.
 mod.o: mod.c
 	${COMPILE.c} -fPIC ${.IMPSRC}
 
