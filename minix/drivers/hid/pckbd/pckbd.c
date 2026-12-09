@@ -25,7 +25,9 @@ static int aux_irq_hook_id = -1;
 
 static int kbd_state = 0;
 
-static unsigned char aux_bytes[3];
+static unsigned char aux_bytes[4];
+static int aux_id = AUX_ID_STANDARD;
+static int aux_packet_size = 3;
 static unsigned char aux_state = 0;
 static int aux_counter = 0;
 static int aux_available = 0;
@@ -126,7 +128,7 @@ scan_keyboard(unsigned char *bp, int *isauxp)
 		printf("PCKBD: scan sys_inb() failed (2): %d\n", r);
 		return FALSE;
 	}
-	if (!(sb & 0x40) && b == KB_ACK && kbdout.expect_ack) {
+	if (!(sb & KB_AUX_BYTE) && b == KB_ACK && kbdout.expect_ack) {
 		kbdout.expect_ack = 0;
 		micro_delay(KBC_IN_DELAY);
 		kbd_send();
@@ -248,6 +250,85 @@ kbc_read(void)
 }
 
 /*
+ * Read an AUX reply during initialization, with the keyboard disabled.
+ * An absent mouse must not prevent the keyboard from starting.
+ */
+static int
+aux_read(void)
+{
+	u32_t byte, status;
+	spin_t spin;
+
+	SPIN_FOR(&spin, KBC_READ_TIME) {
+		if (sys_inb(KB_STATUS, &status) != OK)
+			return -1;
+		if (!(status & KB_OUT_FULL))
+			continue;
+		micro_delay(KBC_IN_DELAY);
+		if (sys_inb(KEYBD, &byte) != OK)
+			return -1;
+		if (status & KB_AUX_BYTE)
+			return byte;
+	}
+	return -1;
+}
+
+/* Each command and each parameter has its own acknowledgement. */
+static int
+aux_command(int command)
+{
+	int attempt, reply;
+
+	for (attempt = 0; attempt < 3; attempt++) {
+		if (!kb_wait() || sys_outb(KB_COMMAND, KBC_WR_AUX) != OK ||
+		    !kb_wait() || sys_outb(KEYBD, command) != OK)
+			return FALSE;
+		reply = aux_read();
+		if (reply == KB_ACK)
+			return TRUE;
+		if (reply != AUX_RESEND)
+			break;
+	}
+	return FALSE;
+}
+
+static int
+aux_init(void)
+{
+	static const int rates[] = { 200, 100, 80 };
+	unsigned int i;
+
+	aux_counter = aux_state = 0;
+	aux_packet_size = 3;
+	if (!aux_command(AUX_DEFAULTS))
+		return FALSE;
+
+	/* IntelliMouse negotiation; ordinary mice retain their three bytes. */
+	for (i = 0; i < __arraycount(rates); i++) {
+		if (!aux_command(AUX_SET_RATE) || !aux_command(rates[i]))
+			return FALSE;
+	}
+	if (!aux_command(AUX_GET_ID))
+		return FALSE;
+	aux_id = aux_read();
+	switch (aux_id) {
+	case AUX_ID_STANDARD:
+		break;
+	case AUX_ID_WHEEL:
+	case AUX_ID_EXPLORER:
+		/* A device may already be in Explorer mode after a restart. */
+		aux_packet_size = 4;
+		break;
+	default:
+		return FALSE;
+	}
+
+	/* Restore the default reporting rate, then start the packet stream. */
+	return aux_command(AUX_SET_RATE) && aux_command(100) &&
+	    aux_command(AUX_ENABLE);
+}
+
+/*
  * Initialize the keyboard hardware.
  */
 static int
@@ -304,15 +385,18 @@ kb_init(void)
 	/* Enable interrupt(s). */
 	kbc_cmd1(KBC_WR_RAM_CCB, ccb);
 
-	/* Re-enable the keyboard device. */
-	kbc_cmd0(KBC_EN_KBD);
-
 	if (aux_available != 0) {
 		/* Enable the AUX device. */
 		kbc_cmd0(KBC_EN_AUX);
-		kbc_cmd1(0xD4, 0xF6);
-		kbc_cmd1(0xD4, 0xF4);
+		if (!aux_init()) {
+			printf("PCKBD: mouse initialization failed\n");
+			kbc_cmd0(KBC_DI_AUX);
+			aux_available = 0;
+		}
 	}
+
+	/* Re-enable the keyboard after consuming all mouse replies. */
+	kbc_cmd0(KBC_EN_KBD);
 
 	/* Set the initial LED state. */
 	kb_wait();
@@ -374,14 +458,14 @@ static void
 kbdaux_process(unsigned char scode)
 {
 	u32_t delta;
-	int i;
+	int i, wheel;
 
 	if (aux_counter == 0 && !(scode & 0x08))
 		return;	/* resync */
 
 	aux_bytes[aux_counter++] = scode;
 
-	if (aux_counter < 3)
+	if (aux_counter < aux_packet_size)
 		return; /* need more first */
 
 	aux_counter = 0;
@@ -415,6 +499,22 @@ kbdaux_process(unsigned char scode)
 			    !i ? INPUT_GD_X : INPUT_GD_Y, delta,
 			    INPUT_FLAG_REL);
 		}
+	}
+
+	if (aux_packet_size == 4) {
+		if (aux_id == AUX_ID_EXPLORER) {
+			wheel = aux_bytes[3] & 0x0F;
+			if (wheel & 0x08)
+				wheel -= 16;
+		} else {
+			wheel = aux_bytes[3];
+			if (wheel & 0x80)
+				wheel -= 256;
+		}
+		/* PS/2 is positive downward; HID/evdev is positive upward. */
+		if (wheel != 0)
+			inputdriver_send_event(TRUE /*mouse*/, INPUT_PAGE_GD,
+			    INPUT_GD_WHEEL, -wheel, INPUT_FLAG_REL);
 	}
 }
 

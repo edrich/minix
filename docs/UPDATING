@@ -1,3 +1,12 @@
+20261209:
+	pckbd now negotiates PS/2 IntelliMouse wheel packets and reports
+	vertical scrolling through the input server's existing evdev wheel
+	support. Ordinary PS/2 mice retain three-byte packets. Rebuild pckbd,
+	the ramdisk and memory driver, and install a new boot image: pckbd
+	starts from the boot ramdisk, so replacing /service/pckbd alone does
+	not update the driver used at boot. No input IPC or evdev ABI change
+	is required. See docs/desktop-input.md for build and QEMU checks.
+
 20261129:
 	The amd64 ld.elf_so now processes DT_INIT_ARRAY/DT_FINI_ARRAY, as
 	the i386 loader already does.  Modern compilers put shared-library

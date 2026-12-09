@@ -11,6 +11,12 @@
  *   keys:  sendkey a; sendkey shift-b
  *   mouse: mouse_move 10 5; mouse_button 1; mouse_button 0
  *
+ * With "-wheel", first inject two wheel steps in each direction:
+ *   wheelup:   mouse_move 0 0 1; sleep 0.3; mouse_move 0 0 1
+ *   wheeldown: mouse_move 0 0 -1; sleep 0.3; mouse_move 0 0 -1
+ * Then inject keys and mouse as above, checking packet synchronization.
+ * This optional mode requires a wheel-capable PS/2 mouse (as in QEMU).
+ *
  * Needs root (setuid via run's "setuids"): the devices are root:operator.
  */
 #include <sys/types.h>
@@ -319,17 +325,58 @@ test_input(void)
 	if (close(fd) != 0) e(17);
 }
 
+static void
+test_wheel(void)
+{
+	struct evdev_event ev;
+	int fd, direction, total, n, wheel_events;
+
+	subtest = 4;
+	if ((fd = open_dev(MOUSE_DEV, O_RDONLY | O_NONBLOCK)) < 0) {
+		e(1);
+		return;
+	}
+	for (direction = 1; direction >= -1; direction -= 2) {
+		printf("\nHARNESS:INPUT:wheel%s\n", direction > 0 ? "up" : "down");
+		fflush(stdout);
+		total = wheel_events = 0;
+		for (n = 0; n < 16; n++) {
+			if (collect(fd, &ev, 1, 5) != 1) {
+				e(2);
+				break;
+			}
+			if (is_syn(&ev)) {
+				if (total == 2 * direction)
+					break;
+				continue;
+			}
+			if (ev.type != EVDEV_EV_REL || ev.code != EVDEV_REL_WHEEL) {
+				e(3);
+				continue;
+			}
+			if (ev.value * direction <= 0) e(4);
+			total += ev.value;
+			wheel_events++;
+		}
+		if (total != 2 * direction || wheel_events == 0) e(5);
+	}
+	if (close(fd) != 0) e(6);
+}
+
 int
 main(int argc, char **argv)
 {
-	int input;
+	int input, wheel;
 
-	input = (argc == 2 && strcmp(argv[1], "-input") == 0);
+	wheel = (argc == 2 && strcmp(argv[1], "-wheel") == 0);
+	input = wheel || (argc == 2 && strcmp(argv[1], "-input") == 0);
 
 	start(99);
 
 	test_ident();
 	test_io();
+	if (wheel)
+		test_wheel();
 	if (input)
 		test_input();
 

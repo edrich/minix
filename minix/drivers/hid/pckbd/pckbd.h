@@ -17,7 +17,17 @@
 #define KBC_EN_AUX	0xA8	/* Enable Auxiliary Device */
 #define KBC_DI_KBD	0xAD	/* Disable Keybard Interface */
 #define KBC_EN_KBD	0xAE	/* Enable Keybard Interface */
+#define KBC_WR_AUX	0xD4	/* Send next data byte to auxiliary device */
 #define LED_CODE	0xED	/* command to keyboard to set LEDs */
+
+#define AUX_GET_ID	0xF2
+#define AUX_SET_RATE	0xF3
+#define AUX_ENABLE	0xF4
+#define AUX_DEFAULTS	0xF6
+#define AUX_RESEND	0xFE
+#define AUX_ID_STANDARD	0x00
+#define AUX_ID_WHEEL	0x03
+#define AUX_ID_EXPLORER	0x04
 
 #define KBC_WAIT_TIME	100000	/* wait this many usecs for a status update */
 #define KBC_READ_TIME	1000000	/* wait this many usecs for a result byte */
