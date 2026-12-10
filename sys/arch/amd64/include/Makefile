@@ -2,12 +2,15 @@
 
 INCSDIR= /usr/include/amd64
 
+# No fpu.h: MINIX installs its own (minix/include/arch/x86_64/include),
+# with the union fpu_state_u that <machine/signal.h> needs; as on i386.
+
 INCS=	ansi.h aout_machdep.h asm.h \
 	bootinfo.h bswap.h byte_swap.h \
 	cdefs.h cpu.h \
 	disklabel.h \
 	elf_machdep.h endian.h endian_machdep.h \
-	float.h fpu.h frame.h frame_regs.h \
+	float.h frame.h frame_regs.h \
 	gdt.h \
 	ieee.h ieeefp.h fenv.h \
 	int_const.h int_fmtio.h int_limits.h int_mwgwtypes.h int_types.h \
