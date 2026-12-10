@@ -566,6 +566,40 @@ int munmap_vm_lin(vir_bytes addr, size_t len)
 }
 
 /*===========================================================================*
+ *				do_mprotect		     		     *
+ *===========================================================================*/
+int do_mprotect(message *m)
+{
+	vir_bytes addr = (vir_bytes) m->m_mmap.addr;
+	vir_bytes len = (vir_bytes) m->m_mmap.len;
+	int prot = m->m_mmap.prot, n;
+	u32_t setflags;
+
+	if(vm_isokendpt(m->m_source, &n) != OK)
+		panic("do_mprotect: message from strange source: %d",
+			m->m_source);
+
+	if((addr % VM_PAGE_SIZE) || (prot & ~(PROT_READ|PROT_WRITE|PROT_EXEC)))
+		return EINVAL;
+	if(len == 0)
+		return OK;
+	if(len > (vir_bytes) -VM_PAGE_SIZE - addr)
+		return ENOMEM;	/* range wraps around */
+	len = roundup(len, VM_PAGE_SIZE);
+
+	/* No NX bit in use: PROT_EXEC needs nothing and readable memory is
+	 * executable; write implies read on x86. */
+	if(prot & PROT_WRITE)
+		setflags = VR_WRITABLE;
+	else if(prot & (PROT_READ|PROT_EXEC))
+		setflags = 0;
+	else
+		setflags = VR_NOACCESS;
+
+	return map_protect_range(&vmproc[n], addr, len, setflags);
+}
+
+/*===========================================================================*
  *                              do_munmap                                    *
  *===========================================================================*/
 int do_munmap(message *m)

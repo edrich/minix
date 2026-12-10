@@ -145,6 +145,9 @@ static int map_sanitycheck_pt(struct vmproc *vmp,
 	int rw;
 	int r;
 
+	if(vr->flags & VR_NOACCESS)
+		return OK;
+
 	if(pr_writable(vr, pr))
 		rw = PTF_WRITE;
 	else
@@ -267,6 +270,17 @@ int map_ph_writept(struct vmproc *vmp, struct vir_region *vr,
 	assert(!(vr->vaddr % VM_PAGE_SIZE));
 	assert(!(pr->offset % VM_PAGE_SIZE));
 	assert(pb->refcount > 0);
+
+	if(vr->flags & VR_NOACCESS) {
+		/* mprotect(PROT_NONE): keep the page, but not in the page
+		 * table, so every access faults (and is refused). */
+		if(pt_writemap(vmp, &vmp->vm_pt, vr->vaddr + pr->offset,
+		    MAP_NONE, VM_PAGE_SIZE, 0, WMF_OVERWRITE) != OK) {
+			printf("VM: map_writept: pt_writemap failed\n");
+			return ENOMEM;
+		}
+		return OK;
+	}
 
 	if(pr_writable(vr, pr))
 		flags |= PTF_WRITE;
@@ -1217,6 +1231,68 @@ static int split_region(struct vmproc *vmp, struct vir_region *vr,
 	printf("split_region: failed\n");
 
 	return ENOMEM;
+}
+
+/*
+ * mprotect(2): give the page-aligned range [start, start+length) the region
+ * flags setflags (VR_WRITABLE, VR_NOACCESS or neither = read-only).  The
+ * whole range must be mapped.  Regions that straddle an edge of the range
+ * are split there.  Write access is only given back to shared and device
+ * mappings that had it (VR_MAYWRITE): their file or device may have been
+ * opened read-only.  Nothing changes unless all checks pass.
+ */
+int map_protect_range(struct vmproc *vmp, vir_bytes start, vir_bytes length,
+	u32_t setflags)
+{
+	vir_bytes limit = start + length, addr, p;
+	struct vir_region *vr, *vr1, *vr2;
+	struct phys_region *ph;
+	int r;
+
+	assert(!(start % VM_PAGE_SIZE));
+	assert(!(length % VM_PAGE_SIZE));
+	assert(limit > start);
+
+	for(addr = start; addr < limit; addr = vr->vaddr + vr->length) {
+		if(!(vr = map_lookup(vmp, addr, NULL)))
+			return ENOMEM;
+		if((setflags & VR_WRITABLE) &&
+		    !(vr->flags & (VR_WRITABLE | VR_MAYWRITE)) &&
+		    (vr->flags & (VR_SHARED | VR_DIRECT)))
+			return EACCES;
+		if((vr->vaddr < start || vr->vaddr + vr->length > limit) &&
+		    !vr->def_memtype->ev_split)
+			return ENOTSUP;
+	}
+
+	for(addr = start; addr < limit; addr = vr->vaddr + vr->length) {
+		vr = map_lookup(vmp, addr, NULL);
+		assert(vr);
+		if(vr->vaddr < addr) {
+			if((r = split_region(vmp, vr, &vr1, &vr2,
+			    addr - vr->vaddr)) != OK)
+				return r;
+			vr = vr2;
+		}
+		if(vr->vaddr + vr->length > limit) {
+			if((r = split_region(vmp, vr, &vr1, &vr2,
+			    limit - vr->vaddr)) != OK)
+				return r;
+			vr = vr1;
+		}
+		if(vr->flags & VR_WRITABLE)
+			vr->flags |= VR_MAYWRITE;
+		vr->flags &= ~(VR_WRITABLE | VR_NOACCESS);
+		vr->flags |= setflags;
+		for(p = 0; p < vr->length; p += VM_PAGE_SIZE) {
+			if(!(ph = physblock_get(vr, p)))
+				continue;
+			if((r = map_ph_writept(vmp, vr, ph)) != OK)
+				return r;
+		}
+	}
+
+	return OK;
 }
 
 int map_unmap_range(struct vmproc *vmp, vir_bytes unmap_start, vir_bytes length)

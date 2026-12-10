@@ -88,12 +88,25 @@ vm_munmap_out(struct trace_proc * proc, const message * m_out)
 	return CT_DONE;
 }
 
+static int
+vm_mprotect_out(struct trace_proc * proc, const message * m_out)
+{
+
+	put_ptr(proc, "addr", (vir_bytes)m_out->m_mmap.addr);
+	put_value(proc, "len", "%zu", m_out->m_mmap.len);
+	put_flags(proc, "prot", mmap_prot, COUNT(mmap_prot), "0x%x",
+	    m_out->m_mmap.prot);
+
+	return CT_DONE;
+}
+
 #define VM_CALL(c) [((VM_ ## c) - VM_RQ_BASE)]
 
 static const struct call_handler vm_map[] = {
 	VM_CALL(BRK) = HANDLER("brk", vm_brk_out, default_in),
 	VM_CALL(MMAP) = HANDLER("mmap", vm_mmap_out, vm_mmap_in),
 	VM_CALL(MUNMAP) = HANDLER("munmap", vm_munmap_out, default_in),
+	VM_CALL(MPROTECT) = HANDLER("mprotect", vm_mprotect_out, default_in),
 };
 
 const struct calls vm_calls = {

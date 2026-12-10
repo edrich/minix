@@ -72,6 +72,11 @@ typedef struct vir_region {
 #define VR_LOWER1MB	0x010
 #define VR_SHARED	0x040
 #define VR_UNINITIALIZED 0x080	/* Do not clear after allocation  */
+#define VR_NOACCESS	0x800	/* mprotect(PROT_NONE): no access at all;
+				 * pages stay mapped in VM but not in the
+				 * page table */
+#define VR_MAYWRITE	0x1000	/* Was VR_WRITABLE before mprotect took
+				 * write access away: may get it back */
 
 /* Mapping type: */
 #define VR_ANON		0x100	/* Memory to be cleared and allocated */

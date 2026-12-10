@@ -84,6 +84,45 @@ int munmap(void *addr, size_t len)
 	return _syscall(VM_PROC_NR, VM_MUNMAP, &m);
 }
 
+/*
+ * Paging advice.  VM keeps no per-range hints, and advice may be ignored as
+ * long as the mapping's semantics do not change: MADV_DONTNEED and
+ * MADV_FREE pages simply keep their contents.
+ */
+int posix_madvise(void *addr, size_t len, int advice)
+{
+
+	(void)addr;
+	(void)len;
+	if (advice < POSIX_MADV_NORMAL || advice > POSIX_MADV_DONTNEED)
+		return EINVAL;
+	return 0;
+}
+
+int madvise(void *addr, size_t len, int advice)
+{
+
+	(void)addr;
+	(void)len;
+	if (advice < MADV_NORMAL || advice > MADV_FREE) {
+		errno = EINVAL;
+		return -1;
+	}
+	return 0;
+}
+
+int mprotect(void *addr, size_t len, int prot)
+{
+	message m;
+
+	memset(&m, 0, sizeof(m));
+	m.m_mmap.addr = addr;
+	m.m_mmap.len = len;
+	m.m_mmap.prot = prot;
+
+	return _syscall(VM_PROC_NR, VM_MPROTECT, &m);
+}
+
 
 void *vm_remap(endpoint_t d,
 			endpoint_t s,

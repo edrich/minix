@@ -106,10 +106,13 @@ static void handle_pagefault(endpoint_t ep, vir_bytes addr, u32_t err, int retry
 		return;
 	}
 
-	/* If process was writing, see if it's writable. */
-	if(!(region->flags & VR_WRITABLE) && wr) {
-		printf("VM: pagefault: SIGSEGV %d ro map 0x%lx %s\n",
-				ep, addr, pf_errstr(err));
+	/* If process was writing, see if it's writable; mprotect(PROT_NONE)
+	 * memory may not be accessed at all. */
+	if((region->flags & VR_NOACCESS) ||
+	    (!(region->flags & VR_WRITABLE) && wr)) {
+		printf("VM: pagefault: SIGSEGV %d %s map 0x%lx %s\n", ep,
+			(region->flags & VR_NOACCESS) ? "no-access" : "ro",
+			addr, pf_errstr(err));
 		if((s=sys_kill(vmp->vm_endpoint, SIGSEGV)) != OK)
 			panic("sys_kill failed: %d", s);
 		if((s=sys_vmctl(ep, VMCTL_CLEAR_PAGEFAULT, 0 /*unused*/)) != OK)
@@ -356,6 +359,8 @@ static int handle_memory_step(struct hm_state *hmstate, int retry)
 #if VERBOSE
 			printf("VM: do_memory: write to unwritable map\n");
 #endif
+			return EFAULT;
+		} else if(region->flags & VR_NOACCESS) {
 			return EFAULT;
 		}
 

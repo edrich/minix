@@ -19,7 +19,6 @@ kevent
 kqueue
 ktrace
 lfs_*
-madvise
 mincore
 minherit
 mlock
@@ -27,7 +26,6 @@ mlockall
 munlock
 munlockall
 modctl
-mprotect
 mq_timedreceive
 mq_timedsend
 mremap
@@ -39,7 +37,6 @@ msync
 nfs_svc
 pmc_*
 pollts
-posix_madvise
 pselect /* Implementable as select wrapper */
 preadv
 pwritev
