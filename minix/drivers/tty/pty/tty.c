@@ -498,7 +498,9 @@ static int do_close(devminor_t minor)
   if (--tp->tty_openct == 0) {
 	tp->tty_pgrp = 0;
 	tty_icancel(tp);
-	(*tp->tty_ocancel)(tp, 0);
+	/* Do not discard pending output: the pty master can still read
+	 * what the slave side wrote before it closed (then EOF).
+	 */
 	(*tp->tty_close)(tp, 0);
 	tp->tty_termios = termios_defaults;
 	tp->tty_winsize = winsize_defaults;

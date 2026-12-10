@@ -257,7 +257,7 @@ static ssize_t pty_master_read(devminor_t minor, u64_t UNUSED(position),
   pp = tp->tty_priv;
 
   /* Check, store information on the reader, do I/O. */
-  if (pp->state & TTY_CLOSED)
+  if ((pp->state & TTY_CLOSED) && pp->ocount == 0)
 	return 0; /* EOF */
 
   if (pp->rdcaller != NONE || pp->rdleft != 0 || pp->rdcum != 0)
@@ -265,6 +265,20 @@ static ssize_t pty_master_read(devminor_t minor, u64_t UNUSED(position),
 
   if (size <= 0)
 	return EINVAL;
+
+  if (pp->state & TTY_CLOSED) {
+	/* The tty side has closed: hand out what it wrote before that,
+	 * without blocking.  The next read returns EOF.
+	 */
+	pp->rdcaller = endpt;
+	pp->rdgrant = grant;
+	pp->rdleft = size;
+	pty_start(pp);
+	r = pp->rdcum;
+	pp->rdleft = pp->rdcum = 0;
+	pp->rdcaller = NONE;
+	return (r > 0) ? r : EFAULT;
+  }
 
   pp->rdcaller = endpt;
   pp->rdid = id;

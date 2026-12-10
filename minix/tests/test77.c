@@ -1121,6 +1121,94 @@ test77h(void)
 	if (sigaction(SIGHUP, &oact, NULL) < 0) e(0);
 }
 
+/*
+ * Read from a PTY master until EOF, with a bound on the number of reads.
+ * Return the number of bytes read into 'buf' (NUL-terminated).
+ */
+static size_t
+read_master_to_eof(int masterfd, char * buf, size_t size)
+{
+	size_t len;
+	ssize_t r;
+	int n;
+
+	len = 0;
+	for (n = 0; n < 100; n++) {
+		r = read(masterfd, &buf[len], size - 1 - len);
+		if (r < 0) e(0);
+		if (r == 0) break;
+		len += r;
+		if (len == size - 1) e(0);
+	}
+	if (n == 100) e(0);
+	buf[len] = '\0';
+	return len;
+}
+
+/*
+ * Test that output written to the slave side is not lost when the slave side
+ * is closed before the master side has read it: the master must get all of
+ * it, followed by EOF.  This is what happens whenever a program runs a short
+ * command on a PTY (e.g. a text editor's terminal job): the child writes its
+ * output and exits before the parent reads.
+ */
+static void
+test77i(void)
+{
+	char buf[256], tname[PATH_MAX];
+	struct sigaction act, oact;
+	struct termios tios;
+	fd_set fds;
+	struct timeval tv;
+	pid_t pid;
+	int i, masterfd, slavefd, status;
+
+	subtest = 9;
+
+	/* We do not want to get SIGHUP signals in this test. */
+	memset(&act, 0, sizeof(act));
+	act.sa_handler = SIG_IGN;
+	if (sigaction(SIGHUP, &act, &oact) < 0) e(0);
+
+	/* The slave side writes and closes, the master reads afterwards. */
+	(void)get_pty(&masterfd, NULL, tname);
+	if ((slavefd = open(tname, O_RDWR | O_NOCTTY)) < 0) e(0);
+	if (tcgetattr(slavefd, &tios) < 0) e(0);
+	cfmakeraw(&tios);
+	if (tcsetattr(slavefd, TCSANOW, &tios) < 0) e(0);
+	if (write(slavefd, "hello", 5) != 5) e(0);
+	if (close(slavefd) < 0) e(0);
+
+	/* The master is readable; it gets the data, then EOF. */
+	FD_ZERO(&fds);
+	FD_SET(masterfd, &fds);
+	tv.tv_sec = 2;
+	tv.tv_usec = 0;
+	if (select(masterfd + 1, &fds, NULL, NULL, &tv) != 1) e(0);
+	if (read_master_to_eof(masterfd, buf, sizeof(buf)) != 5) e(0);
+	if (strcmp(buf, "hello") != 0) e(0);
+	if (read(masterfd, buf, sizeof(buf)) != 0) e(0);
+	if (close(masterfd) < 0) e(0);
+
+	/* A child process writes on its terminal and exits right away. */
+	pid = forkpty(&masterfd, NULL, NULL, NULL);
+	if (pid < 0) e(0);
+	if (pid == 0) {
+		for (i = 0; i < 20; i++)
+			if (write(STDOUT_FILENO, "0123456789", 10) != 10)
+				_exit(1);
+		_exit(0);
+	}
+	if (waitpid(pid, &status, 0) != pid) e(0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) e(0);
+	if (read_master_to_eof(masterfd, buf, sizeof(buf)) != 200) e(0);
+	for (i = 0; i < 200; i++)
+		if (buf[i] != '0' + i % 10) e(0);
+	if (close(masterfd) < 0) e(0);
+
+	if (sigaction(SIGHUP, &oact, NULL) < 0) e(0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1131,7 +1219,7 @@ main(int argc, char **argv)
 	if (argc == 2)
 		m = atoi(argv[1]);
 	else
-		m = 0xFF;
+		m = 0x1FF;
 
 	for (i = 0; i < ITERATIONS; i++) {
 		if (m & 0x01) test77a();
@@ -1142,6 +1230,7 @@ main(int argc, char **argv)
 		if (m & 0x20) test77f();
 		if (m & 0x40) test77g();
 		if (m & 0x80) test77h();
+		if (m & 0x100) test77i();
 	}
 
 	quit();
