@@ -73,7 +73,8 @@ void exception(struct exception_frame * frame);
 /* klib.S */
 __dead void monitor(void);
 __dead void reset(void);
-__dead void poweroff_vmware_clihlt(void);
+/* Returns unless running on VMware. */
+void poweroff_vmware_clihlt(void);
 __dead void x86_triplefault(void);
 reg_t read_cr0(void);
 reg_t read_cr2(void);

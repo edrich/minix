@@ -83,6 +83,12 @@ SRCS+=	do_iopenable.c do_readbios.c do_sdevio.c exception.c i8259.c \
 
 OBJS.kernel+=	${UNPAGED_OBJS}
 
+# The kernel's ACPI table reader is needed to power off (FADT/DSDT \_S5),
+# so it is built even though MKACPI (the userland ACPI driver, APIC
+# routing) is "no" on amd64 for now.
+SRCS+= acpi.c
+CPPFLAGS+= -DUSE_ACPI
+
 .if ${USE_DEBUGREG} != "no"
 SRCS+=  breakpoints.c
 .endif

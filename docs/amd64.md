@@ -220,7 +220,9 @@ has not been exercised on amd64 yet:
 
 ## Remaining work
 
-* No `syscall`/`sysret` fast path, APIC, ACPI, SMP, NX.
+* No `syscall`/`sysret` fast path, APIC, SMP, NX.  ACPI: only the
+  kernel's table reader (`arch/x86_64/acpi.c`, through the direct map), for
+  power-off; `MKACPI` stays `no` (no userland ACPI driver or APIC routing).
 * Memory above 4GB: drivers that DMA from static buffers obtained with
   `sys_umap` rather than `alloc_contig` (dec21140A, fxp, audio) are not
   built for amd64 and would need care; ATAPI transfers to buffers above
