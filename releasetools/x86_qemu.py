@@ -47,9 +47,12 @@
 #                     in-guest tests read keyboard/mouse input (repeatable)
 #   -h,--help         show this text
 #
-# Exit status: 0 when every --cmd returned 0 in the guest and every
-# --expect text was seen; 1 otherwise; 2 on infrastructure failure
-# (qemu/mke2fs missing, serial handshake failed, timeout).
+# Exit status: 0 when every --cmd returned 0 in the guest, every --expect
+# text was seen and the guest powered off by itself at the end (a guest
+# still running 25 s after "poweroff" is killed and its VGA text shown:
+# late shutdown panics print there, not on serial); 1 otherwise; 2 on
+# infrastructure failure (qemu/mke2fs missing, serial handshake failed,
+# timeout).
 #
 # Guest-side flow (driven over serial):
 #   login: -> "root" -> shell -> mkdir /mnt; mount /dev/c0d<N> /mnt
@@ -122,6 +125,9 @@ def fail(msg):
 
 
 class QemuMinix:
+    completed = False   # the run got to the gate evaluation
+    powered_off = True  # the guest shut down by itself (checked at the end)
+
     def __init__(self, args):
         self.args = args
         self.qemu = None
@@ -418,18 +424,46 @@ class QemuMinix:
         time.sleep(1.0)
         s.close()
 
-    def poweroff(self, grace=25):
+    def poweroff(self, grace=25, report=True):
+        """Shut the guest down; True if it powered off within `grace`
+        seconds.  The shutdown output is logged.  A guest that does not
+        power off (a panic late in shutdown prints only on the VGA screen,
+        not on the serial line) is killed and, with `report`, reported
+        with its screen (without it, e.g. after a timeout, the shell may
+        never have run the command)."""
         if self.qemu.poll() is not None:
-            return
+            return True
+        t0 = time.time()
         try:
             self.send("poweroff\r")
         except OSError:
             pass
-        try:
-            self.qemu.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
+        while time.time() - t0 < grace:
+            try:
+                if not self.pump(1.0):      # serial closed
+                    time.sleep(0.5)
+            except OSError:
+                time.sleep(0.5)
+            if self.qemu.poll() is not None:
+                return True
+        if not report:
             self.qemu.kill()
             self.qemu.wait()
+            return False
+        msg = f"guest did not power off within {grace} s"
+        try:
+            text = "\n".join(self.vga_text())
+            msg += ("; VGA text:\n" + text) if text else "; VGA screen blank"
+            if self.args.log:
+                self.screendump(os.path.abspath(self.args.log) +
+                                ".poweroff.ppm")
+        except Exception as e:  # diagnostics must not mask the failure
+            msg += f" (no VGA diagnostics: {e})"
+        self.logf.write(("\n[x86_qemu] " + msg + "\n").encode())
+        print("\nx86_qemu: " + msg, file=sys.stderr)
+        self.qemu.kill()
+        self.qemu.wait()
+        return False
 
     def run(self):
         args = self.args
@@ -537,6 +571,7 @@ class QemuMinix:
             # count (e.g. "|| echo HARNESS:FAIL:MOUNT").
             if re.search(r"[\r\n]HARNESS:FAIL", self.buf):
                 ok = False
+            self.completed = True
             return ok
         finally:
             if args.screendump:
@@ -545,7 +580,7 @@ class QemuMinix:
                 except OSError:
                     pass
             if not args.keep:
-                self.poweroff()
+                self.powered_off = self.poweroff(report=self.completed)
             self.logf.close()
             shutil.rmtree(self.sockdir, ignore_errors=True)
             if staging:
@@ -610,6 +645,9 @@ def main():
 
     qm = QemuMinix(args)
     ok = qm.run()
+    if not qm.powered_off:
+        print("x86_qemu: guest did not power off (see above)")
+        ok = False
     print("x86_qemu: GATE:", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 
