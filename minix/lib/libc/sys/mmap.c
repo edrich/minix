@@ -89,28 +89,6 @@ int munmap(void *addr, size_t len)
  * long as the mapping's semantics do not change: MADV_DONTNEED and
  * MADV_FREE pages simply keep their contents.
  */
-int posix_madvise(void *addr, size_t len, int advice)
-{
-
-	(void)addr;
-	(void)len;
-	if (advice < POSIX_MADV_NORMAL || advice > POSIX_MADV_DONTNEED)
-		return EINVAL;
-	return 0;
-}
-
-int madvise(void *addr, size_t len, int advice)
-{
-
-	(void)addr;
-	(void)len;
-	if (advice < MADV_NORMAL || advice > MADV_FREE) {
-		errno = EINVAL;
-		return -1;
-	}
-	return 0;
-}
-
 int mprotect(void *addr, size_t len, int prot)
 {
 	message m;

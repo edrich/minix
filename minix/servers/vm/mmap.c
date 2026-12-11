@@ -258,6 +258,7 @@ int do_mmap(message *m)
 	vir_bytes addr = (vir_bytes) m->m_mmap.addr;
 	struct vir_region *vr = NULL;
 	int execpriv = 0;
+	u32_t vrflags;
 	size_t len = (vir_bytes) m->m_mmap.len;
 
 	/* RS and VFS can do slightly more special mmap() things */
@@ -301,8 +302,20 @@ int do_mmap(message *m)
 			mt = &mem_type_anon_contig;
 		} else	mt = &mem_type_anon;
 
+		/* Honor the protection, as mprotect() does: PROT_NONE
+		 * guard pages (libmthread stacks, address-space
+		 * reservations) fault, read-only memory cannot be written.
+		 * Memory that VFS and RS map for a new process image is
+		 * filled in afterwards, so it stays writable.
+		 */
+		vrflags = VR_ANON;
+		if(execpriv || (m->m_mmap.prot & PROT_WRITE))
+			vrflags |= VR_WRITABLE;
+		else if(!(m->m_mmap.prot & (PROT_READ|PROT_EXEC)))
+			vrflags |= VR_NOACCESS;
+
 		if(!(vr = mmap_region(vmp, addr, m->m_mmap.flags, len,
-			VR_WRITABLE | VR_ANON, mt, execpriv))) {
+			vrflags, mt, execpriv))) {
 			return ENOMEM;
 		}
 	} else {

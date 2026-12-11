@@ -1,4 +1,4 @@
-/* test107: mprotect(2), madvise(2), posix_madvise(3). */
+/* test107: mprotect(2), madvise(2), posix_madvise(3), mmap(2) protection. */
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -251,11 +251,62 @@ test107e(void)
 	if (munmap(p, pagesz) != 0) e(0);
 }
 
+/* Anonymous mmap() honors its protection: PROT_NONE pages (libmthread's
+ * stack guards) fault, PROT_READ pages read as zero but cannot be written,
+ * and mprotect() opens either up.
+ */
+static void
+test107f(void)
+{
+	char *p;
+	int fd[2];
+
+	subtest = 6;
+
+	p = mmap(NULL, 2 * pagesz, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (p == MAP_FAILED) e(0);
+	if (in_child(do_read, p) != SIGSEGV) e(0);
+	if (in_child(do_write, p + pagesz) != SIGSEGV) e(0);
+	/* The kernel may not copy into it either. */
+	if (pipe(fd) != 0) e(0);
+	if (write(fd[1], "x", 1) != 1) e(0);
+	if (read(fd[0], p, 1) != -1 || errno != EFAULT) e(0);
+	if (mprotect(p, 2 * pagesz, PROT_READ | PROT_WRITE) != 0) e(0);
+	if (read(fd[0], p, 1) != 1 || p[0] != 'x') e(0);
+	if (p[pagesz] != 0) e(0);
+	p[pagesz] = 'y';
+	if (munmap(p, 2 * pagesz) != 0) e(0);
+
+	/* A guard page placed over part of a stack-like mapping. */
+	p = mmap(NULL, 3 * pagesz, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (p == MAP_FAILED) e(0);
+	p[2 * pagesz] = 's';
+	if (mmap(p, pagesz, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED,
+	    -1, 0) != p) e(0);
+	if (in_child(do_write, p) != SIGSEGV) e(0);
+	if (in_child(do_write, p + pagesz) != 0) e(0);
+	if (p[2 * pagesz] != 's') e(0);
+	if (munmap(p, 3 * pagesz) != 0) e(0);
+
+	p = mmap(NULL, pagesz, PROT_READ, MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (p == MAP_FAILED) e(0);
+	if (p[0] != 0) e(0);
+	if (in_child(do_write, p) != SIGSEGV) e(0);
+	if (write(fd[1], "z", 1) != 1) e(0);
+	if (read(fd[0], p, 1) != -1 || errno != EFAULT) e(0);
+	if (mprotect(p, pagesz, PROT_READ | PROT_WRITE) != 0) e(0);
+	if (read(fd[0], p, 1) != 1 || p[0] != 'z') e(0);
+	if (munmap(p, pagesz) != 0) e(0);
+	close(fd[0]);
+	close(fd[1]);
+}
+
 int
 main(int argc, char **argv)
 {
 	struct rlimit rl;
-	int i, m = 0x1F;
+	int i, m = 0x3F;
 
 	start(107);
 
@@ -273,6 +324,7 @@ main(int argc, char **argv)
 		if (m & 0x4) test107c();
 		if (m & 0x8) test107d();
 		if (m & 0x10) test107e();
+		if (m & 0x20) test107f();
 	}
 
 	quit();
