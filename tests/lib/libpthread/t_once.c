@@ -40,6 +40,11 @@ __RCSID("$NetBSD: t_once.c,v 1.1 2010/07/16 15:42:53 jmmv Exp $");
 
 #include "h_common.h"
 
+#if defined(__minix) && !defined(SA_SIGINFO)
+/* No SA_SIGINFO on MINIX: the handlers here ignore their info and context. */
+#define SA_SIGINFO	0
+#endif
+
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static int x;

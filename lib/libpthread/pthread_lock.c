@@ -183,11 +183,16 @@ pthread__lockprim_init(void)
 		return;
 	}
 
+#ifdef __minix
+	/* No restartable atomic sequences (rasctl) on MINIX. */
+	pthread__lock_ops = &pthread__lock_ops_atomic;
+#else
 	if (rasctl(RAS_ADDR(pthread__lock), RAS_SIZE(pthread__lock),
 	    RAS_INSTALL) != 0) {
 		pthread__lock_ops = &pthread__lock_ops_atomic;
 		return;
 	}
+#endif
 }
 
 void

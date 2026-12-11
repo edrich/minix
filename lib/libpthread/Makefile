@@ -41,6 +41,14 @@ CPPFLAGS+=-I${NETBSDSRCDIR}/sys -I${.CURDIR}/../libc
 # set by the rumprun software stacks (see repo.rumpkernel.org)
 PTHREAD_MAKELWP?=	pthread_makelwp_netbsd.c
 
+.if defined(__MINIX)
+# MINIX (Phase 13.4): no cancellation stubs - libc has no _sys_* entry
+# points for the system calls they wrap, so the cancellation points are
+# the pthread ones (pthread_testcancel, pthread_cond_wait, pthread_join,
+# ...) and not read(), write() etc.  C11 <threads.h> lives here.
+PTHREAD_CANCELSTUB=	no
+.endif # defined(__MINIX)
+
 #
 # NOTE: When you create a new file for libpthread, make sure that pthread.c
 # gets a reference to a symbol in that file.  Otherwise, Unix's stupid static
@@ -66,6 +74,9 @@ SRCS+=	pthread_spin.c
 SRCS+=	pthread_tsd.c
 SRCS+=	res_state.c
 SRCS+=	sem.c
+.if defined(__MINIX)
+SRCS+=	c11threads.c
+.endif
 # Architecture-dependent files
 .if exists(${ARCHDIR}/pthread_md.S)
 SRCS+= pthread_md.S

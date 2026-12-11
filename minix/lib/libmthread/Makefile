@@ -22,13 +22,17 @@ SRCS=	\
 
 WARNS?=	4
 
-# <pthread.h> maps POSIX threads onto libmthread: let -lpthread (gcc
-# -pthread) find it under the usual name.
-SYMLINKS+=	libmthread.a ${LIBDIR}/libpthread.a
-.if ${MKPIC} != "no"
-SYMLINKS+=	libmthread.so ${LIBDIR}/libpthread.so
-.endif
+# libmthread is for system services; ordinary programs use libpthread
+# (kernel threads).  Its pthread_* names stay for port binaries built
+# before Phase 13.4, when <pthread.h> mapped onto libmthread.
 
 CFLAGS+= -fno-builtin
+
+# The old (mthread) <pthread.h> and <threads.h>, see compat/pthread.h;
+# _MTHREADIFY_PTHREADS also keeps <sys/types.h> from declaring NetBSD's
+# pthread types.
+CPPFLAGS+= -I${.CURDIR}/compat
+CPPFLAGS.c11threads.c+=	-D_MTHREADIFY_PTHREADS
+CPPFLAGS.sem.c+=	-D_MTHREADIFY_PTHREADS
 
 .include <bsd.lib.mk>

@@ -31,8 +31,12 @@ SRCS+= kernel_utils.c sprofile.c stack_utils.c _mcontext.c
 
 # Linux-compatible convenience APIs for ported userland (implemented over
 # pipe/FIFO + setitimer/signal plumbing; not kernel calls on MINIX).
-SRCS+= eventfd.c timerfd.c signalfd.c shm.c epoll.c msync.c posix_fadvise.c \
-	thr_yield.c
+SRCS+= eventfd.c timerfd.c signalfd.c shm.c epoll.c msync.c posix_fadvise.c
+
+# Scheduling calls (one policy, one priority, one CPU) and NetBSD's <sched.h>
+# wrappers over them (lib/libc/sys/sched.c); Phase 13.4.
+SRCS+= sched_lwp.c sched.c
+	
 
 # C11 <uchar.h> char32_t conversions (wchar_t is Unicode in C/UTF-8).
 SRCS+= uchar.c

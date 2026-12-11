@@ -464,6 +464,13 @@ arc4random_prng_create(void)
 	struct arc4random_prng *prng;
 	const size_t size = roundup(sizeof(*prng), sysconf(_SC_PAGESIZE));
 
+#if defined(__minix)
+	/* No minherit(MAP_INHERIT_ZERO): a per-thread state would survive
+	 * fork() and the child would repeat the parent's numbers.  Every
+	 * thread uses the global state, which the atfork handlers clear. */
+	(void)size;
+	return NULL;
+#endif
 	prng = mmap(NULL, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
 	if (prng == MAP_FAILED)
 		goto fail0;
@@ -545,12 +552,10 @@ arc4random_initialize(void)
 	if (!arc4random_global.initialized) {
 		if (crypto_core_selftest() != 0)
 			abort();
-#if !defined(__minix)
 		if (pthread_atfork(&arc4random_atfork_prepare,
 			&arc4random_atfork_parent, &arc4random_atfork_child)
 		    != 0)
 			abort();
-#endif /* !defined(__minix) */
 #ifdef _REENTRANT
 		if (thr_keycreate(&arc4random_global.thread_key,
 			&arc4random_tsd_destructor) != 0)

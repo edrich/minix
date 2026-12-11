@@ -1,5 +1,6 @@
 /*
- * test100: <pthread.h> over libmthread, as ported software uses it:
+ * test100: <pthread.h> (libpthread since Phase 13.4; written for libmthread),
+ * as ported software uses it:
  * mutex types and attributes (recursive, errorcheck), zero-filled and
  * statically initialized mutexes and condition variables, trylock, and
  * pthread_cond_wait() with a recursive mutex held more than once,
@@ -54,7 +55,7 @@ test_types(void)
 	if (pthread_mutex_init(&m, &attr) != 0) e(18);
 	if (pthread_mutex_lock(&m) != 0) e(19);
 	if (pthread_mutex_lock(&m) != EDEADLK) e(20);
-	if (pthread_mutex_trylock(&m) != EDEADLK) e(21);
+	if (pthread_mutex_trylock(&m) != EBUSY) e(21);	/* POSIX */
 	if (pthread_mutex_unlock(&m) != 0) e(22);
 	if (pthread_mutex_destroy(&m) != 0) e(23);
 	if (pthread_mutexattr_destroy(&attr) != 0) e(24);
@@ -77,7 +78,7 @@ test_lazy(void)
 	/* Zero-filled memory is a valid unlocked mutex / condition. */
 	if ((z = calloc(1, sizeof(*z))) == NULL) { e(4); return; }
 	if (pthread_mutex_trylock(&z->m) != 0) e(5);
-	if (pthread_mutex_trylock(&z->m) != EDEADLK) e(6);
+	if (pthread_mutex_trylock(&z->m) != EBUSY) e(6);
 	if (pthread_mutex_unlock(&z->m) != 0) e(7);
 	if (pthread_cond_broadcast(&z->c) != 0) e(8);
 	if (pthread_mutex_destroy(&z->m) != 0) e(9);
@@ -105,7 +106,7 @@ signaller(void *arg)
 {
 
 	(void)arg;
-	/* The waiter released the recursive mutex completely. */
+	/* The waiter released the recursive mutex. */
 	if (pthread_mutex_trylock(&rm) != 0) e(1);
 	flag = 1;
 	if (pthread_cond_signal(&rc) != 0) e(2);
@@ -126,14 +127,17 @@ test_cond_recursive(void)
 	if (pthread_mutex_init(&rm, &attr) != 0) e(4);
 	if (pthread_cond_init(&rc, NULL) != 0) e(5);
 
+	/*
+	 * Held once.  (A wait on a recursive mutex held more than once is
+	 * undefined in POSIX; glibc and libpthread release one level only,
+	 * libmthread used to release it completely.)
+	 */
 	if (pthread_mutex_lock(&rm) != 0) e(6);
-	if (pthread_mutex_lock(&rm) != 0) e(7);	/* held twice */
 	if (pthread_create(&t, NULL, signaller, NULL) != 0) e(8);
 	while (!flag)
 		if (pthread_cond_wait(&rc, &rm) != 0) { e(9); break; }
-	/* Held twice again after the wait. */
+	/* Held again after the wait. */
 	if (pthread_mutex_unlock(&rm) != 0) e(10);
-	if (pthread_mutex_unlock(&rm) != 0) e(11);
 	if (pthread_mutex_unlock(&rm) != EPERM) e(12);
 	if (pthread_join(t, NULL) != 0) e(13);
 	pthread_mutex_destroy(&rm);
@@ -200,7 +204,7 @@ test_timedwait(void)
 	pthread_mutex_lock(&tm);
 	if ((r = pthread_cond_timedwait(&tc, &tm, &ts)) != ETIMEDOUT) e(2);
 	/* The mutex is held again on return. */
-	if (pthread_mutex_trylock(&tm) != EDEADLK) e(3);
+	if (pthread_mutex_trylock(&tm) != EBUSY) e(3);
 	pthread_mutex_unlock(&tm);
 	ms = ms_since(CLOCK_REALTIME, &t0);
 	if (ms < 250 || ms > 3000) e(4);

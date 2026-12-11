@@ -1,0 +1,684 @@
+/* test111: libpthread on kernel threads (PLAN.md Phase 13, milestone 13.4):
+ * threads that block in system calls while others run, per-thread errno,
+ * contended mutexes, condition variables and rwlocks, malloc and stdio from
+ * many threads, fork from a threaded process while another thread holds
+ * the malloc lock, dlopen from several threads, semaphores, C11 threads,
+ * cancellation and pthread_kill.
+ *
+ * Every subtest runs under an alarm: a hang ends the test with SIGALRM.
+ */
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <sched.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <threads.h>
+#include <time.h>
+#include <unistd.h>
+
+#define ITERATIONS 1
+
+#include "common.h"
+
+#define NTHREADS	8
+#define TIMEOUT		120		/* seconds per subtest */
+
+static volatile int stop;
+
+static void
+xcreate(pthread_t *t, void *(*fn)(void *), void *arg)
+{
+	int r;
+
+	if ((r = pthread_create(t, NULL, fn, arg)) != 0) {
+		printf("pthread_create: %s\n", strerror(r));
+		e(0);
+	}
+}
+
+static void *
+xjoin(pthread_t t)
+{
+	void *v = NULL;
+
+	if (pthread_join(t, &v) != 0) e(0);
+	return v;
+}
+
+/*
+ * a. Basics: create/join with results, pthread_self, keys, and errno
+ * belonging to each thread.
+ */
+static pthread_key_t key_a;
+static volatile int dtor_runs;
+
+static void
+dtor_a(void *p)
+{
+	(void)p;
+	dtor_runs++;
+}
+
+static void *
+errno_thread(void *arg)
+{
+	int i, me = (int)(intptr_t)arg, want, bad = 0;
+
+	if (pthread_setspecific(key_a, arg) != 0) return (void *)-1;
+	for (i = 0; i < 2000; i++) {
+		/* Alternate between two failing calls with different errnos;
+		 * another thread's failure must not show through. */
+		if (me & 1) {
+			(void)close(-1);
+			want = EBADF;
+		} else {
+			(void)open("/nonexistent/test111", O_RDONLY);
+			want = ENOENT;
+		}
+		if (i % 64 == 0)
+			sched_yield();
+		if (errno != want)
+			bad++;
+		if (pthread_getspecific(key_a) != arg)
+			bad++;
+	}
+	return (void *)(intptr_t)(bad + 1000 * me);
+}
+
+static void
+test111a(void)
+{
+	pthread_t t[NTHREADS];
+	int i;
+
+	subtest = 1;
+	alarm(TIMEOUT);
+
+	if (pthread_key_create(&key_a, dtor_a) != 0) e(1);
+	dtor_runs = 0;
+	for (i = 0; i < NTHREADS; i++)
+		xcreate(&t[i], errno_thread, (void *)(intptr_t)(i + 1));
+	for (i = 0; i < NTHREADS; i++) {
+		if (pthread_equal(t[i], pthread_self())) e(2);
+		if ((intptr_t)xjoin(t[i]) != 1000 * (i + 1)) e(3);
+	}
+	if (dtor_runs != NTHREADS) e(4);
+	if (pthread_key_delete(key_a) != 0) e(5);
+
+	alarm(0);
+}
+
+/*
+ * b. A thread blocked in read() does not stop the others (under the old
+ * user-level threads it stopped the whole process); one sleeping in
+ * nanosleep() neither.
+ */
+static int pfd_b[2];
+static volatile int got_b;
+
+static void *
+reader_b(void *arg)
+{
+	char c;
+
+	(void)arg;
+	if (read(pfd_b[0], &c, 1) != 1) return (void *)-1;
+	got_b = c;
+	return NULL;
+}
+
+static void *
+sleeper_b(void *arg)
+{
+	struct timespec ts = { 0, 300 * 1000 * 1000 };
+
+	(void)arg;
+	nanosleep(&ts, NULL);
+	return NULL;
+}
+
+static void
+test111b(void)
+{
+	pthread_t r, s;
+	volatile unsigned long n = 0;
+	time_t t0;
+
+	subtest = 2;
+	alarm(TIMEOUT);
+
+	if (pipe(pfd_b) != 0) e(1);
+	got_b = 0;
+	xcreate(&r, reader_b, NULL);
+	xcreate(&s, sleeper_b, NULL);
+	t0 = time(NULL);
+	while (time(NULL) - t0 < 2)	/* main keeps running meanwhile */
+		n++;
+	if (n == 0 || got_b != 0) e(2);
+	if (write(pfd_b[1], "x", 1) != 1) e(3);
+	if (xjoin(r) != NULL) e(4);
+	if (got_b != 'x') e(5);
+	(void)xjoin(s);
+	close(pfd_b[0]);
+	close(pfd_b[1]);
+
+	alarm(0);
+}
+
+/*
+ * c. Contended mutex, condition variable producer/consumer, rwlock.
+ */
+#define COUNT_C	20000
+static pthread_mutex_t mtx_c = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv_c = PTHREAD_COND_INITIALIZER;
+static pthread_rwlock_t rw_c = PTHREAD_RWLOCK_INITIALIZER;
+static volatile long counter_c;
+static int queue_c[16], qhead, qtail, qcount;
+static volatile long consumed_c;
+static long rwdata_c[4];
+
+static void *
+incr_c(void *arg)
+{
+	int i;
+
+	(void)arg;
+	for (i = 0; i < COUNT_C; i++) {
+		pthread_mutex_lock(&mtx_c);
+		counter_c++;
+		pthread_mutex_unlock(&mtx_c);
+	}
+	return NULL;
+}
+
+static void *
+producer_c(void *arg)
+{
+	int i;
+
+	(void)arg;
+	for (i = 1; i <= COUNT_C; i++) {
+		pthread_mutex_lock(&mtx_c);
+		while (qcount == 16)
+			pthread_cond_wait(&cv_c, &mtx_c);
+		queue_c[qtail] = i;
+		qtail = (qtail + 1) % 16;
+		qcount++;
+		pthread_cond_broadcast(&cv_c);
+		pthread_mutex_unlock(&mtx_c);
+	}
+	return NULL;
+}
+
+static void *
+consumer_c(void *arg)
+{
+	long sum = 0;
+	int i;
+
+	(void)arg;
+	for (i = 0; i < COUNT_C; i++) {
+		pthread_mutex_lock(&mtx_c);
+		while (qcount == 0)
+			pthread_cond_wait(&cv_c, &mtx_c);
+		sum += queue_c[qhead];
+		qhead = (qhead + 1) % 16;
+		qcount--;
+		pthread_cond_broadcast(&cv_c);
+		pthread_mutex_unlock(&mtx_c);
+	}
+	consumed_c = sum;
+	return NULL;
+}
+
+static void *
+rw_c_thread(void *arg)
+{
+	int i, j, w = (int)(intptr_t)arg, bad = 0;
+
+	for (i = 0; i < COUNT_C / 4; i++) {
+		if (w && i % 8 == 0) {
+			pthread_rwlock_wrlock(&rw_c);
+			for (j = 0; j < 4; j++)
+				rwdata_c[j]++;
+			pthread_rwlock_unlock(&rw_c);
+		} else {
+			pthread_rwlock_rdlock(&rw_c);
+			for (j = 1; j < 4; j++)
+				if (rwdata_c[j] != rwdata_c[0])
+					bad++;
+			pthread_rwlock_unlock(&rw_c);
+		}
+	}
+	return (void *)(intptr_t)bad;
+}
+
+static void
+test111c(void)
+{
+	pthread_t t[NTHREADS];
+	struct timespec ts;
+	int i;
+
+	subtest = 3;
+	alarm(TIMEOUT);
+
+	counter_c = 0;
+	for (i = 0; i < 4; i++)
+		xcreate(&t[i], incr_c, NULL);
+	for (i = 0; i < 4; i++)
+		(void)xjoin(t[i]);
+	if (counter_c != 4L * COUNT_C) e(1);
+
+	qhead = qtail = qcount = 0;
+	xcreate(&t[0], producer_c, NULL);
+	xcreate(&t[1], consumer_c, NULL);
+	(void)xjoin(t[0]);
+	(void)xjoin(t[1]);
+	if (consumed_c != (long)COUNT_C * (COUNT_C + 1) / 2) e(2);
+
+	for (i = 0; i < 4; i++)
+		xcreate(&t[i], rw_c_thread, (void *)(intptr_t)(i < 2));
+	for (i = 0; i < 4; i++)
+		if (xjoin(t[i]) != NULL) e(3);
+
+	/* A timed wait that times out. */
+	clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_nsec += 100 * 1000 * 1000;
+	if (ts.tv_nsec >= 1000000000) {
+		ts.tv_sec++;
+		ts.tv_nsec -= 1000000000;
+	}
+	pthread_mutex_lock(&mtx_c);
+	if (pthread_cond_timedwait(&cv_c, &mtx_c, &ts) != ETIMEDOUT) e(4);
+	pthread_mutex_unlock(&mtx_c);
+
+	alarm(0);
+}
+
+/*
+ * d. malloc/free and stdio from many threads: no corruption, and a line
+ * written with one fprintf() is never split by another thread's.
+ */
+static FILE *fp_d;
+
+static void *
+alloc_d(void *arg)
+{
+	unsigned int seed = (unsigned int)(intptr_t)arg;
+	char *p[64];
+	size_t sz[64];
+	int i, j, bad = 0;
+
+	memset(p, 0, sizeof(p));
+	for (i = 0; i < 20000; i++) {
+		j = rand_r(&seed) % 64;
+		if (p[j] != NULL) {
+			if (p[j][0] != (char)j || p[j][sz[j] - 1] != (char)j)
+				bad++;
+			free(p[j]);
+		}
+		sz[j] = 1 + rand_r(&seed) % 4000;
+		if ((p[j] = malloc(sz[j])) == NULL)
+			return (void *)-1;
+		memset(p[j], j, sz[j]);
+		if (i % 500 == 0)
+			fprintf(fp_d, "thread %d line %d %s\n", (int)(intptr_t)arg,
+			    i, "abcdefghijklmnopqrstuvwxyz0123456789");
+	}
+	for (j = 0; j < 64; j++)
+		free(p[j]);
+	return (void *)(intptr_t)bad;
+}
+
+static void
+test111d(void)
+{
+	pthread_t t[NTHREADS];
+	char line[256];
+	int i, lines = 0;
+
+	subtest = 4;
+	alarm(TIMEOUT);
+
+	if ((fp_d = tmpfile()) == NULL) e(1);
+	for (i = 0; i < NTHREADS; i++)
+		xcreate(&t[i], alloc_d, (void *)(intptr_t)(i + 1));
+	for (i = 0; i < NTHREADS; i++)
+		if (xjoin(t[i]) != NULL) e(2);
+	rewind(fp_d);
+	while (fgets(line, sizeof(line), fp_d) != NULL) {
+		int th, n;
+		char s[64];
+
+		if (sscanf(line, "thread %d line %d %63s", &th, &n, s) != 3 ||
+		    strcmp(s, "abcdefghijklmnopqrstuvwxyz0123456789") != 0) {
+			printf("bad line: %s", line);
+			e(3);
+		}
+		lines++;
+	}
+	if (lines != NTHREADS * 40) e(4);
+	fclose(fp_d);
+
+	alarm(0);
+}
+
+/*
+ * e. fork() from a threaded process while other threads use malloc: the
+ * child must be able to malloc (it must not inherit the malloc lock held
+ * by a thread it does not have) and to create threads of its own.
+ */
+static void *
+churn_e(void *arg)
+{
+	void *p;
+
+	(void)arg;
+	while (!stop) {
+		p = malloc(100 + (rand() % 1000));
+		free(p);
+	}
+	return NULL;
+}
+
+static void *
+child_thread_e(void *arg)
+{
+	return arg;
+}
+
+static void
+test111e(void)
+{
+	pthread_t t[3], ct;
+	int i, status;
+	pid_t pid;
+
+	subtest = 5;
+	alarm(TIMEOUT);
+
+	stop = 0;
+	for (i = 0; i < 3; i++)
+		xcreate(&t[i], churn_e, NULL);
+	for (i = 0; i < 40; i++) {
+		if ((pid = fork()) == -1) e(1);
+		if (pid == 0) {
+			void *p, *v = NULL;
+			int j;
+
+			alarm(20);
+			for (j = 0; j < 100; j++) {
+				if ((p = malloc(1000 + j)) == NULL) _exit(2);
+				free(p);
+			}
+			if (pthread_create(&ct, NULL, child_thread_e,
+			    (void *)(intptr_t)7) != 0) _exit(3);
+			if (pthread_join(ct, &v) != 0 || v != (void *)7)
+				_exit(4);
+			_exit(0);
+		}
+		if (waitpid(pid, &status, 0) != pid) e(2);
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+			printf("child %d: status 0x%x\n", i, status);
+			e(3);
+		}
+	}
+	stop = 1;
+	for (i = 0; i < 3; i++)
+		(void)xjoin(t[i]);
+
+	alarm(0);
+}
+
+/*
+ * f. dlopen/dlsym/dlclose from several threads at once.
+ */
+static const char *lib_f;
+
+static void *
+dl_f(void *arg)
+{
+	void *h;
+	int i;
+
+	(void)arg;
+	for (i = 0; i < 200; i++) {
+		if ((h = dlopen(lib_f, RTLD_NOW | RTLD_LOCAL)) == NULL)
+			return (void *)1;
+		if (dlsym(h, "cos") == NULL && dlsym(h, "zlibVersion") == NULL)
+			return (void *)2;
+		if (dlclose(h) != 0)
+			return (void *)3;
+	}
+	return NULL;
+}
+
+static void
+test111f(void)
+{
+	static const char *libs[] = { "libm.so", "libz.so", NULL };
+	pthread_t t[4];
+	void *h;
+	int i;
+
+	subtest = 6;
+	alarm(TIMEOUT);
+
+	for (i = 0; libs[i] != NULL; i++) {
+		if ((h = dlopen(libs[i], RTLD_NOW)) != NULL) {
+			lib_f = libs[i];
+			dlclose(h);
+			break;
+		}
+	}
+	if (lib_f == NULL) {
+		printf("test111f: no library to dlopen, skipped\n");
+		alarm(0);
+		return;
+	}
+	for (i = 0; i < 4; i++)
+		xcreate(&t[i], dl_f, NULL);
+	for (i = 0; i < 4; i++)
+		if (xjoin(t[i]) != NULL) e(1);
+
+	alarm(0);
+}
+
+/*
+ * g. Semaphores and C11 threads.
+ */
+static sem_t sem_g;
+static volatile int posted_g;
+static mtx_t mtx_g;
+static cnd_t cnd_g;
+static volatile int c11_g;
+
+static void *
+post_g(void *arg)
+{
+	int i;
+
+	(void)arg;
+	for (i = 0; i < 1000; i++) {
+		posted_g++;
+		if (sem_post(&sem_g) != 0) return (void *)1;
+	}
+	return NULL;
+}
+
+static int
+c11_thread(void *arg)
+{
+	mtx_lock(&mtx_g);
+	c11_g = (int)(intptr_t)arg;
+	cnd_signal(&cnd_g);
+	mtx_unlock(&mtx_g);
+	return 42;
+}
+
+static void
+test111g(void)
+{
+	pthread_t t;
+	thrd_t ct;
+	struct timespec ts;
+	int i, res, v;
+
+	subtest = 7;
+	alarm(TIMEOUT);
+
+	if (sem_init(&sem_g, 0, 0) != 0) e(1);
+	xcreate(&t, post_g, NULL);
+	for (i = 0; i < 1000; i++)
+		if (sem_wait(&sem_g) != 0) e(2);
+	if (xjoin(t) != NULL) e(3);
+	if (sem_trywait(&sem_g) != -1 || errno != EAGAIN) e(4);
+	if (sem_getvalue(&sem_g, &v) != 0 || v != 0) e(5);
+	clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_nsec += 50 * 1000 * 1000;
+	if (ts.tv_nsec >= 1000000000) {
+		ts.tv_sec++;
+		ts.tv_nsec -= 1000000000;
+	}
+	if (sem_timedwait(&sem_g, &ts) != -1 || errno != ETIMEDOUT) e(6);
+	if (sem_destroy(&sem_g) != 0) e(7);
+
+	if (mtx_init(&mtx_g, mtx_plain) != thrd_success) e(8);
+	if (cnd_init(&cnd_g) != thrd_success) e(9);
+	c11_g = 0;
+	mtx_lock(&mtx_g);
+	if (thrd_create(&ct, c11_thread, (void *)(intptr_t)5) != thrd_success)
+		e(10);
+	while (c11_g == 0)
+		cnd_wait(&cnd_g, &mtx_g);
+	mtx_unlock(&mtx_g);
+	if (thrd_join(ct, &res) != thrd_success || res != 42) e(11);
+	cnd_destroy(&cnd_g);
+	mtx_destroy(&mtx_g);
+
+	alarm(0);
+}
+
+/*
+ * h. Cancellation at a pthread cancellation point, and pthread_kill to a
+ * thread whose handler records the receiving thread.
+ */
+static pthread_mutex_t mtx_h = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv_h = PTHREAD_COND_INITIALIZER;
+static volatile int cleanup_h, ready_h;
+static pthread_t sigthread_h;
+static volatile int sigseen_h;
+
+static void
+cleanup_fn(void *arg)
+{
+	(void)arg;
+	cleanup_h = 1;
+	pthread_mutex_unlock(&mtx_h);
+}
+
+static void *
+waiter_h(void *arg)
+{
+	(void)arg;
+	pthread_mutex_lock(&mtx_h);
+	pthread_cleanup_push(cleanup_fn, NULL);
+	ready_h = 1;
+	for (;;)
+		pthread_cond_wait(&cv_h, &mtx_h);
+	pthread_cleanup_pop(1);
+	return NULL;
+}
+
+static void
+handler_h(int sig)
+{
+	(void)sig;
+	sigthread_h = pthread_self();
+	sigseen_h = 1;
+}
+
+static void *
+spin_h(void *arg)
+{
+	(void)arg;
+	while (!sigseen_h)
+		sched_yield();
+	return NULL;
+}
+
+static void
+test111h(void)
+{
+	pthread_t t;
+	struct sigaction sa;
+	void *v;
+	int i;
+
+	subtest = 8;
+	alarm(TIMEOUT);
+
+	cleanup_h = ready_h = 0;
+	xcreate(&t, waiter_h, NULL);
+	for (i = 0; !ready_h && i < 10000; i++)
+		sched_yield();
+	pthread_mutex_lock(&mtx_h);	/* the waiter is in cond_wait now */
+	pthread_mutex_unlock(&mtx_h);
+	if (pthread_cancel(t) != 0) e(1);
+	v = xjoin(t);
+	if (v != PTHREAD_CANCELED) e(2);
+	if (!cleanup_h) e(3);
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = handler_h;
+	if (sigaction(SIGUSR1, &sa, NULL) != 0) e(4);
+	sigseen_h = 0;
+	xcreate(&t, spin_h, NULL);
+	if (pthread_kill(t, SIGUSR1) != 0) e(5);
+	(void)xjoin(t);
+	if (!pthread_equal(sigthread_h, t)) e(6);
+	signal(SIGUSR1, SIG_DFL);
+
+	alarm(0);
+}
+
+int
+main(int argc, char **argv)
+{
+	struct rlimit rl;
+	int i, m = 0xFF;
+
+	start(111);
+
+	rl.rlim_cur = rl.rlim_max = 0;
+	if (setrlimit(RLIMIT_CORE, &rl) != 0) e(0);
+
+	if (argc == 2)
+		m = atoi(argv[1]);
+
+	for (i = 0; i < ITERATIONS; i++) {
+		if (m & 0x01) test111a();
+		if (m & 0x02) test111b();
+		if (m & 0x04) test111c();
+		if (m & 0x08) test111d();
+		if (m & 0x10) test111e();
+		if (m & 0x20) test111f();
+		if (m & 0x40) test111g();
+		if (m & 0x80) test111h();
+	}
+
+	quit();
+
+	return 0;
+}

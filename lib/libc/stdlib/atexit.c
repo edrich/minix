@@ -79,6 +79,9 @@ mutex_t __atexit_mutex;
 
 #if defined(__minix) && !defined(_LIBMINC)
 #include <dlfcn.h>
+#include <link.h>
+#include <stdint.h>
+#include <unistd.h>
 
 /*
  * MINIX: atexit() handlers carry no home DSO, so a shared object that
@@ -96,6 +99,41 @@ dso_base(const void *addr)
 	if (addr == NULL || dladdr(addr, &dli) == 0)
 		return NULL;
 	return dli.dli_fbase;
+}
+
+/*
+ * The executable's base, as dladdr() reports it (rtld's mapbase: the first
+ * PT_LOAD segment, page aligned); dl_iterate_phdr() lists the program first.
+ */
+static int
+main_base_cb(struct dl_phdr_info *info, size_t size, void *arg)
+{
+	uintptr_t lo = UINTPTR_MAX;
+	int i;
+
+	for (i = 0; i < info->dlpi_phnum; i++)
+		if (info->dlpi_phdr[i].p_type == PT_LOAD &&
+		    info->dlpi_phdr[i].p_vaddr < lo)
+			lo = info->dlpi_phdr[i].p_vaddr;
+	if (lo != UINTPTR_MAX)
+		*(void **)arg = (void *)(info->dlpi_addr +
+		    (lo & ~(uintptr_t)(sysconf(_SC_PAGESIZE) - 1)));
+	return 1;
+}
+
+/*
+ * Handles that lie in the program itself are not an unloading object, and
+ * its atexit() handlers must wait for exit().
+ */
+static void *
+dso_unloading_base(const void *dso)
+{
+	void *base, *main_base = NULL;
+
+	if ((base = dso_base(dso)) == NULL)
+		return NULL;
+	(void)dl_iterate_phdr(main_base_cb, &main_base);
+	return base == main_base ? NULL : base;
 }
 
 #define	ATEXIT_IN_DSO(ah, base)						\
@@ -217,7 +255,7 @@ __cxa_finalize(void *dso)
 	void (*cxa_func)(void *);
 	void (*atexit_func)(void);
 #if defined(__minix) && !defined(_LIBMINC)
-	void *dso_fbase = dso != NULL ? dso_base(dso) : NULL;
+	void *dso_fbase = dso != NULL ? dso_unloading_base(dso) : NULL;
 #endif
 
 	mutex_lock(&__atexit_mutex);

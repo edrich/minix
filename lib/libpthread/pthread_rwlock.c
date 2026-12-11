@@ -108,7 +108,7 @@ pthread_rwlock_destroy(pthread_rwlock_t *ptr)
 	if (__predict_false(__uselibcstub))
 		return __libc_rwlock_destroy_stub(ptr);
 
-	if ((ptr->ptr_magic != _PT_RWLOCK_MAGIC) ||
+	if ((!PTHREAD__MAGIC_OK(ptr->ptr_magic, _PT_RWLOCK_MAGIC)) ||
 	    (!PTQ_EMPTY(&ptr->ptr_rblocked)) ||
 	    (!PTQ_EMPTY(&ptr->ptr_wblocked)) ||
 	    (ptr->ptr_nreaders != 0) ||
@@ -153,7 +153,7 @@ pthread__rwlock_rdlock(pthread_rwlock_t *ptr, const struct timespec *ts)
 	int error;
 
 #ifdef ERRORCHECK
-	if (ptr->ptr_magic != _PT_RWLOCK_MAGIC)
+	if (!PTHREAD__MAGIC_OK(ptr->ptr_magic, _PT_RWLOCK_MAGIC))
 		return EINVAL;
 #endif
 
@@ -243,7 +243,7 @@ pthread_rwlock_tryrdlock(pthread_rwlock_t *ptr)
 		return __libc_rwlock_tryrdlock_stub(ptr);
 
 #ifdef ERRORCHECK
-	if (ptr->ptr_magic != _PT_RWLOCK_MAGIC)
+	if (!PTHREAD__MAGIC_OK(ptr->ptr_magic, _PT_RWLOCK_MAGIC))
 		return EINVAL;
 #endif
 
@@ -277,7 +277,7 @@ pthread__rwlock_wrlock(pthread_rwlock_t *ptr, const struct timespec *ts)
 	self = pthread__self();
 
 #ifdef ERRORCHECK
-	if (ptr->ptr_magic != _PT_RWLOCK_MAGIC)
+	if (!PTHREAD__MAGIC_OK(ptr->ptr_magic, _PT_RWLOCK_MAGIC))
 		return EINVAL;
 #endif
 
@@ -368,7 +368,7 @@ pthread_rwlock_trywrlock(pthread_rwlock_t *ptr)
 		return __libc_rwlock_trywrlock_stub(ptr);
 
 #ifdef ERRORCHECK
-	if (ptr->ptr_magic != _PT_RWLOCK_MAGIC)
+	if (!PTHREAD__MAGIC_OK(ptr->ptr_magic, _PT_RWLOCK_MAGIC))
 		return EINVAL;
 #endif
 
@@ -446,7 +446,7 @@ pthread_rwlock_unlock(pthread_rwlock_t *ptr)
 		return __libc_rwlock_unlock_stub(ptr);
 
 #ifdef ERRORCHECK
-	if ((ptr == NULL) || (ptr->ptr_magic != _PT_RWLOCK_MAGIC))
+	if ((ptr == NULL) || (!PTHREAD__MAGIC_OK(ptr->ptr_magic, _PT_RWLOCK_MAGIC)))
 		return EINVAL;
 #endif
 

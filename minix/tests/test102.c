@@ -1,6 +1,7 @@
 /*
  * test102: unnamed POSIX semaphores (<semaphore.h>) and C11 threads
- * (<threads.h>), both provided by libmthread, as ported software uses them
+ * (<threads.h>), both provided by libpthread since Phase 13.4 (written for
+ * libmthread), as ported software uses them
  * (foot's render workers: a "start" and a "done" semaphore; fcft: C11
  * mutexes and condition variables): counting, trywait/timedwait, waking
  * waiting threads; thread results, mutex types and timed locks, condition

@@ -54,7 +54,9 @@ int	_sys___sigprocmask14(int, const sigset_t *, sigset_t *);
 int	_sys_sched_yield(void);
 
 __strong_alias(__libc_thr_sigsetmask,pthread_sigmask)
+#ifndef __minix	/* MINIX: libc's sigprocmask() is per thread already */
 __strong_alias(__sigprocmask14,pthread_sigmask)
+#endif
 __strong_alias(__libc_thr_yield,pthread__sched_yield)
 
 int
@@ -143,7 +145,13 @@ pthread_kill(pthread_t thread, int sig)
 int
 pthread_sigmask(int how, const sigset_t *set, sigset_t *oset)
 {
+#ifdef __minix
+	/* Through libc's sigprocmask(), which keeps signalfd's view of the
+	 * mask (the mask itself is per thread, PM keeps it per slot). */
+	if (sigprocmask(how, set, oset))
+#else
 	if (_sys___sigprocmask14(how, set, oset))
+#endif
 		return errno;
 	return 0;
 }

@@ -19,11 +19,14 @@ SRCS+=	_errno.c
 
 .if defined(__MINIX)
 # Unsupported by Minix.
-# 	closefrom.c confstr.c extattr.c \
-#	pthread_atfork.c
+# 	closefrom.c confstr.c extattr.c
 #
 # Not useful but portable
 #	disklabel.c
+
+# fork() with pthread_atfork() handlers (Phase 13.4; MINIX's fork system
+# call is __fork in minix/lib/libc/sys/fork.c).
+SRCS+=	pthread_atfork.c
 
 SRCS+=	alarm.c alphasort.c arc4random.c assert.c asysctl.c \
 	basename.c clock.c closedir.c \

@@ -1,4 +1,30 @@
 20261211:
+	NetBSD's libpthread over kernel threads (PLAN.md Phase 13.4):
+	lib/libpthread is built and installed (libpthread.so.1), and
+	<pthread.h> is NetBSD's for everything but system services
+	(libmthread keeps a private copy, and its pthread, C11 and sem
+	names stay for binaries linked against libmthread.so).  libc is now
+	built with _REENTRANT (real locks in stdio, malloc and friends,
+	pthread_atfork handlers on fork), <sys/types.h> includes
+	<pthread_types.h>, rtld takes its locks, exec passes AT_STACKBASE,
+	getrlimit(RLIMIT_STACK) reports the 4 MB stack exec gives, and
+	_lwp_ctl and the _sched_* calls exist.  <threads.h> (C11) and
+	<semaphore.h> (process-private semaphores) come from libpthread.
+	Zero-filled mutexes, condition variables and rwlocks are taken as
+	statically initialized, as with glibc.  Not provided: cancellation
+	inside system calls, suspended thread creation, per-thread CPU
+	clocks, named or process-shared semaphores.  Threads exposed bugs
+	elsewhere, fixed here: libc's malloc had no lock on MINIX; VM
+	panicked when a thread forked while another thread's page fault
+	waited for VFS; the kernel killed a thread whose reply buffer was
+	made copy-on-write again by another thread's fork; PM let a pending
+	unpark beat an expired park deadline; and amd64 ld.elf_so's lazy
+	binding trampoline misaligned the stack and did not preserve
+	%xmm0-7.  Rebuild and reinstall everything, including the kernel,
+	VM, PM and ld.elf_so, and install a new boot image; test111 and
+	the ATF tests in /usr/tests/lib/libpthread cover this.
+
+20261211:
 	Kernel threads in VFS (PLAN.md Phase 13.3): threads make VFS calls
 	and block in VFS independently, sharing the process's file
 	descriptors, directories, umask and credentials; fork, exec,

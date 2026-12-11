@@ -88,10 +88,32 @@ struct pthread_lock_ops {
 	void	(*plo_lock)(__cpu_simple_lock_t *);
 };
 
+#if defined(__minix) && \
+    !defined(__HAVE_TLS_VARIANT_I) && !defined(__HAVE_TLS_VARIANT_II)
+/*
+ * MINIX has no ELF TLS yet (PLAN.md Phase 13, D7): libpthread keeps the
+ * thread control block itself, in NetBSD's variant II layout (<sys/tls.h>),
+ * so that the thread register (%fs on amd64, %gs on i386; the TLS base set
+ * with _lwp_setprivate()) points at it and pthread__self() works as on
+ * NetBSD.  A thread's TCB is in its pthread structure (pt_tcb), the main
+ * thread's is static.  Native TLS replaces this with _rtld_tls_allocate().
+ */
+struct tls_tcb {
+	void	*tcb_self;
+	void	**tcb_dtv;
+	void	*tcb_pthread;
+};
+#define	PTHREAD__MINIX_TCB
+#endif
+
 struct	__pthread_st {
 	pthread_t	pt_self;	/* Must be first. */
-#if defined(__HAVE_TLS_VARIANT_I) || defined(__HAVE_TLS_VARIANT_II)
+#if defined(__HAVE_TLS_VARIANT_I) || defined(__HAVE_TLS_VARIANT_II) || \
+    defined(PTHREAD__MINIX_TCB)
 	struct tls_tcb	*pt_tls;	/* Thread Local Storage area */
+#endif
+#ifdef PTHREAD__MINIX_TCB
+	struct tls_tcb	pt_tcb;		/* pt_tls points here */
 #endif
 	unsigned int	pt_magic;	/* Magic number */
 	int		pt_state;	/* running, blocked, etc. */
@@ -252,7 +274,8 @@ int	pthread__find(pthread_t) PTHREAD_HIDE;
 	} while (/*CONSTCOND*/0)
 
 
-#if !defined(__HAVE_TLS_VARIANT_I) && !defined(__HAVE_TLS_VARIANT_II)
+#if !defined(__HAVE_TLS_VARIANT_I) && !defined(__HAVE_TLS_VARIANT_II) && \
+    !defined(PTHREAD__MINIX_TCB)
 #error Either __HAVE_TLS_VARIANT_I or __HAVE_TLS_VARIANT_II must be defined
 #endif
 
@@ -272,6 +295,26 @@ pthread__self(void)
 #endif
 	return (pthread_t)tcb->tcb_pthread;
 }
+
+#ifdef __minix
+/*
+ * glibc's static initializers are all zero bits, and software written for
+ * Linux leaves mutexes, condition variables and rwlocks in zero-filled
+ * memory uninitialized.  Ours differ from zero bits only in the magic
+ * number, so on MINIX a zero magic is taken as the static initializer and
+ * filled in (destroyed objects have a non-zero "dead" magic).
+ */
+static inline int
+pthread__magic_ok(volatile unsigned int *p, unsigned int magic)
+{
+	if (__predict_false(*p == 0))
+		(void)atomic_cas_uint(p, 0, magic);
+	return *p == magic;
+}
+#define	PTHREAD__MAGIC_OK(m, magic)	pthread__magic_ok(&(m), (magic))
+#else
+#define	PTHREAD__MAGIC_OK(m, magic)	((m) == (magic))
+#endif
 
 #define pthread__abort()						\
 	pthread__assertfunc(__FILE__, __LINE__, __func__, "unreachable")

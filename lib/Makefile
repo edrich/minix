@@ -22,6 +22,13 @@ SUBDIR+=	libc
 SUBDIR+=	.WAIT
 
 .if defined(__MINIX)
+# Kernel threads (Phase 13): NetBSD's libpthread; libmthread above stays
+# for system services.
+SUBDIR+=	libpthread
+SUBDIR+=	.WAIT
+.endif # defined(__MINIX)
+
+.if defined(__MINIX)
 SUBDIR+=	../minix/lib/libasyn \
 		../minix/lib/libaudiodriver \
 		../minix/lib/libbdev \

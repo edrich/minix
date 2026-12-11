@@ -1512,6 +1512,8 @@
 ./usr/include/protocols/talkd.h                         minix-comp
 ./usr/include/protocols/timed.h                         minix-comp
 ./usr/include/pthread.h                                 minix-comp
+./usr/include/pthread_queue.h                           minix-comp
+./usr/include/pthread_types.h                           minix-comp
 ./usr/include/puffs.h                                   minix-comp
 ./usr/include/pwd.h                                     minix-comp
 ./usr/include/quota.h                                   minix-comp
@@ -1952,6 +1954,7 @@
 ./usr/lib/bc/libpcap.a                                  minix-comp      bitcode
 ./usr/lib/bc/libpci.a                                   minix-comp      bitcode
 ./usr/lib/bc/libprop.a                                  minix-comp      bitcode
+./usr/lib/bc/libpthread.a                               minix-comp      bitcode
 ./usr/lib/bc/libpuffs.a                                 minix-comp      bitcode
 ./usr/lib/bc/librefuse.a                                minix-comp      bitcode
 ./usr/lib/bc/librmt.a                                   minix-comp      bitcode
@@ -2129,6 +2132,7 @@
 ./usr/lib/libprop.a                                     minix-comp
 ./usr/lib/libprop_pic.a                                 minix-comp
 ./usr/lib/libpthread.a                                  minix-comp
+./usr/lib/libpthread_pic.a                              minix-comp
 ./usr/lib/libpuffs.a                                    minix-comp
 ./usr/lib/libpuffs_pic.a                                minix-comp
 ./usr/lib/librefuse.a                                   minix-comp

@@ -49,7 +49,9 @@ __strong_alias(__libc_thr_setspecific,pthread_setspecific)
 __strong_alias(__libc_thr_getspecific,pthread_getspecific)
 __strong_alias(__libc_thr_curcpu,pthread_curcpu_np)
 
+#ifndef __minix	/* MINIX's setcontext() never sets the TLS base: keep libc's */
 __strong_alias(setcontext,pthread_setcontext)
+#endif
 
 int
 pthread_setspecific(pthread_key_t key, const void *value)
@@ -111,5 +113,9 @@ pthread_setcontext(const ucontext_t *ucp)
 		ucp = &uc;
 	}
 #endif /* _UC_TLSBASE */
+#ifdef __minix
+	return setcontext(ucp);
+#else
 	return _sys_setcontext(ucp);
+#endif
 }

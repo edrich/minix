@@ -15,6 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <lib.h>
+#include <minix/sys_config.h>
 
 int getrlimit(int resource, struct rlimit *rlp)
 {
@@ -37,7 +38,6 @@ int getrlimit(int resource, struct rlimit *rlp)
 		case RLIMIT_CPU:
 		case RLIMIT_FSIZE:
 		case RLIMIT_DATA:
-		case RLIMIT_STACK:
 		case RLIMIT_CORE:
 		case RLIMIT_RSS:
 		case RLIMIT_MEMLOCK:
@@ -53,6 +53,13 @@ int getrlimit(int resource, struct rlimit *rlp)
 
 		case RLIMIT_NPROC:
 			limit = CHILD_MAX;
+			break;
+
+		case RLIMIT_STACK:
+			/* The main thread's stack (exec gives every program
+			 * this much, on demand); libpthread also uses it as the
+			 * default thread stack size. */
+			limit = DEFAULT_STACK_LIMIT;
 			break;
 
 		case RLIMIT_NOFILE:

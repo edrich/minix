@@ -157,6 +157,13 @@
 #define	__CTASSERT1(x, y, z)	typedef char y ## z[/*CONSTCOND*/(x) ? 1 : -1] __unused
 
 /*
+ * Empty statement, as in NetBSD-8 (used by libpthread).
+ */
+#ifndef __nothing
+#define	__nothing	(/*LINTED*/(void)0)
+#endif
+
+/*
  * The following macro is used to remove const cast-away warnings
  * from gcc -Wcast-qual; it should be used with caution because it
  * can hide valid errors; in particular most valid uses are in

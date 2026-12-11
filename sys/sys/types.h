@@ -379,13 +379,15 @@ struct	uio;
 #define	CLR(t, f)	((t) &= ~(f))
 #endif
 
-#if !defined(__minix)
+/* MINIX: not for libmthread's pthread compatibility code, which has its
+ * own pthread types (<minix/mthread.h> with _MTHREADIFY_PTHREADS). */
+#if !defined(__minix) || !defined(_MTHREADIFY_PTHREADS)
 #if !defined(_KERNEL) && !defined(_STANDALONE)
 #if (_POSIX_C_SOURCE - 0L) >= 199506L || (_XOPEN_SOURCE - 0) >= 500 || \
     defined(_NETBSD_SOURCE)
 #include <pthread_types.h>
 #endif
 #endif
-#endif /* !defined(__minix) */
+#endif /* !defined(__minix) || !defined(_MTHREADIFY_PTHREADS) */
 
 #endif /* !_SYS_TYPES_H_ */

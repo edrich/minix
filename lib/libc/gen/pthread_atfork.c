@@ -48,6 +48,10 @@ __weak_alias(fork, _fork)
 #endif /* __weak_alias */
 
 pid_t	__fork(void);	/* XXX */
+#ifdef __minix
+void	_malloc_prefork(void);
+void	_malloc_postfork(void);
+#endif
 
 struct atfork_callback {
 	SIMPLEQ_ENTRY(atfork_callback) next;
@@ -157,7 +161,15 @@ fork(void)
 	SIMPLEQ_FOREACH(iter, &prepareq, next)
 		(*iter->fn)();
 
+#ifdef __minix
+	/* As NetBSD 10 does: a child must not inherit the malloc lock held
+	 * by another thread (it would never be released). */
+	_malloc_prefork();
 	ret = __fork();
+	_malloc_postfork();
+#else
+	ret = __fork();
+#endif
 
 	if (ret != 0) {
 		/*

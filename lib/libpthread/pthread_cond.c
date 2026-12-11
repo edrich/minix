@@ -115,7 +115,7 @@ pthread_cond_destroy(pthread_cond_t *cond)
 		return __libc_cond_destroy_stub(cond);
 
 	pthread__error(EINVAL, "Invalid condition variable",
-	    cond->ptc_magic == _PT_COND_MAGIC);
+	    PTHREAD__MAGIC_OK(cond->ptc_magic, _PT_COND_MAGIC));
 	pthread__error(EBUSY, "Destroying condition variable in use",
 	    cond->ptc_mutex == NULL);
 
@@ -137,9 +137,9 @@ pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 		return __libc_cond_timedwait_stub(cond, mutex, abstime);
 
 	pthread__error(EINVAL, "Invalid condition variable",
-	    cond->ptc_magic == _PT_COND_MAGIC);
+	    PTHREAD__MAGIC_OK(cond->ptc_magic, _PT_COND_MAGIC));
 	pthread__error(EINVAL, "Invalid mutex",
-	    mutex->ptm_magic == _PT_MUTEX_MAGIC);
+	    PTHREAD__MAGIC_OK(mutex->ptm_magic, _PT_MUTEX_MAGIC));
 	pthread__error(EPERM, "Mutex not locked in condition wait",
 	    mutex->ptm_owner != NULL);
 
@@ -225,7 +225,7 @@ pthread__cond_wake_one(pthread_cond_t *cond)
 	lwpid_t lid;
 
 	pthread__error(EINVAL, "Invalid condition variable",
-	    cond->ptc_magic == _PT_COND_MAGIC);
+	    PTHREAD__MAGIC_OK(cond->ptc_magic, _PT_COND_MAGIC));
 
 	/*
 	 * Pull the first thread off the queue.  If the current thread
@@ -294,7 +294,7 @@ pthread__cond_wake_all(pthread_cond_t *cond)
 	size_t nwaiters;
 
 	pthread__error(EINVAL, "Invalid condition variable",
-	    cond->ptc_magic == _PT_COND_MAGIC);
+	    PTHREAD__MAGIC_OK(cond->ptc_magic, _PT_COND_MAGIC));
 
 	/*
 	 * Try to defer waking threads (see pthread_cond_signal()).
@@ -373,6 +373,13 @@ int
 pthread_condattr_getclock(const pthread_condattr_t *__restrict attr,
     clockid_t *__restrict clock_id)
 {
+#ifdef __minix
+	/* POSIX: the default is the system clock, CLOCK_REALTIME. */
+	if (attr != NULL && attr->ptca_private == NULL) {
+		*clock_id = CLOCK_REALTIME;
+		return 0;
+	}
+#endif
 	if (attr == NULL || attr->ptca_private == NULL)
 		return EINVAL;
 	*clock_id = *(clockid_t *)attr->ptca_private;
@@ -439,7 +446,11 @@ pthread_cond_wait_nothread(pthread_t self, pthread_mutex_t *mutex,
 	do {
 		pthread__testcancel(self);
 		pthread_mutex_unlock(mutex);
+#ifdef __minix
+		retval = nanosleep(&diff, NULL);
+#else
 		retval = _sys___nanosleep50(&diff, NULL);
+#endif
 		pthread_mutex_lock(mutex);
 	} while (abstime == NULL && retval == 0);
 	pthread__testcancel(self);

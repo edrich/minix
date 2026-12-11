@@ -45,10 +45,16 @@ pthread_getcpuclockid(pthread_t thread, clockid_t *clock_id)
 {
 	int error = 0, saved_errno;
 
+#ifdef __minix
+	/* MINIX has no per-thread CPU-time clocks. */
+	(void)thread; (void)clock_id; (void)saved_errno;
+	error = ENOTSUP;
+#else
 	saved_errno = errno;
 	if (clock_getcpuclockid2(P_LWPID, (id_t)thread->pt_lid, clock_id) == -1)
 		error = errno;
 	errno = saved_errno;
+#endif
 
 	return error;
 }

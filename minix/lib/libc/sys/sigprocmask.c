@@ -184,18 +184,6 @@ __libc_sfd_postexec(const sigset_t *saved, int changed)
   if (changed) (void) __libc_sigprocmask_raw(SIG_SETMASK, saved, NULL);
 }
 
-/* pthread_sigmask(3) (<signal.h> maps it here): MINIX has no kernel
- * threads, so it is the process signal mask; errors are returned, not set. */
-int __libc_thr_sigsetmask(int, const sigset_t * __restrict,
-	sigset_t * __restrict);
-
-int
-__libc_thr_sigsetmask(int how, const sigset_t * __restrict set,
-	sigset_t * __restrict oset)
-{
-  return sigprocmask(how, set, oset) == 0 ? 0 : errno;
-}
-
 #if defined(__minix) && defined(__weak_alias)
 __weak_alias(sigprocmask, __sigprocmask14)
 #endif

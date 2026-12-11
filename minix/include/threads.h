@@ -1,14 +1,10 @@
-/*	threads.h - C11 threads for MINIX, provided by libmthread.
+/*	threads.h - C11 threads for MINIX, over POSIX threads (libpthread).
  *
  * The C11 thread, mutex, condition variable, once and thread-specific
- * storage API, mapped onto libmthread's POSIX threads (<pthread.h>): the
- * same cooperative user-level threads - a thread runs until it blocks in,
- * or yields through, a thread call; a blocking system call stops all
- * threads of the process.  Link with -lpthread (gcc -pthread).
+ * storage API, mapped onto <pthread.h>: kernel threads (Phase 13.4).  Link
+ * with -lpthread (gcc -pthread).
  *
  * Status values and mutex types have glibc's values (thrd_success == 0).
- * Zero-filled mtx_t and cnd_t objects are initialized on first use, as
- * the pthread objects they are.
  *
  * $MINIX$
  */

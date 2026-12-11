@@ -122,6 +122,19 @@ static mutex_t thread_lock = MUTEX_INITIALIZER;
 #define _MALLOC_UNLOCK()	if (__isthreaded) mutex_unlock(&thread_lock);
 #endif /* __NetBSD__ */
 
+#if defined(__minix) && !defined(__NetBSD__) && defined(_REENTRANT)
+/*
+ * MINIX's compiler does not define __NetBSD__: take the NetBSD lock above,
+ * since libc is reentrant (kernel threads, Phase 13.4).  libminc (system
+ * services) is not built _REENTRANT and stays lock-free.
+ */
+#include <reentrant.h>
+extern int __isthreaded;
+static mutex_t thread_lock = MUTEX_INITIALIZER;
+#define _MALLOC_LOCK()	if (__isthreaded) mutex_lock(&thread_lock);
+#define _MALLOC_UNLOCK()	if (__isthreaded) mutex_unlock(&thread_lock);
+#endif /* __minix && !__NetBSD__ && _REENTRANT */
+
 #if defined(__sparc__) && defined(sun)
 #   define malloc_minsize		16U
 #   define MAP_ANON			(0)

@@ -504,6 +504,8 @@ static int stack_prepare_elf(struct vfs_exec_info *execi, char *frame, size_t *f
 	AUXINFO(aux_vec, AT_EUID, execi->args.new_uid);
 	AUXINFO(aux_vec, AT_EGID, execi->args.new_gid);
 	AUXINFO(aux_vec, AT_PAGESZ, PAGE_SIZE);
+	/* The top of the main thread's stack (libpthread, Phase 13.4). */
+	AUXINFO(aux_vec, AT_STACKBASE, execi->args.stack_high);
 
 	if(execname_len < PMEF_EXECNAMELEN1) {
 		char *spacestart;

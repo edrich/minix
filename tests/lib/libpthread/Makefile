@@ -39,7 +39,9 @@ TESTS_C+=	t_siglongjmp
 TESTS_C+=	t_sleep
 TESTS_C+=	t_swapcontext
 
+.if !defined(__MINIX)
 LDADD.t_sem+=	-lrt
+.endif # MINIX: no librt; sem_*() are in libpthread
 
 BINDIR=		${TESTSDIR}
 PROGS=		h_atexit

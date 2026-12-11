@@ -174,7 +174,7 @@ pthread_mutex_destroy(pthread_mutex_t *ptm)
 		return __libc_mutex_destroy_stub(ptm);
 
 	pthread__error(EINVAL, "Invalid mutex",
-	    ptm->ptm_magic == _PT_MUTEX_MAGIC);
+	    PTHREAD__MAGIC_OK(ptm->ptm_magic, _PT_MUTEX_MAGIC));
 	pthread__error(EBUSY, "Destroying locked mutex",
 	    MUTEX_OWNER(ptm->ptm_owner) == 0);
 
@@ -315,7 +315,7 @@ pthread__mutex_lock_slow(pthread_mutex_t *ptm, const struct timespec *ts)
 	int error;
 
 	pthread__error(EINVAL, "Invalid mutex",
-	    ptm->ptm_magic == _PT_MUTEX_MAGIC);
+	    PTHREAD__MAGIC_OK(ptm->ptm_magic, _PT_MUTEX_MAGIC));
 
 	owner = ptm->ptm_owner;
 	self = pthread__self();
@@ -487,7 +487,7 @@ pthread__mutex_unlock_slow(pthread_mutex_t *ptm)
 	int weown, error, deferred;
 
 	pthread__error(EINVAL, "Invalid mutex",
-	    ptm->ptm_magic == _PT_MUTEX_MAGIC);
+	    PTHREAD__MAGIC_OK(ptm->ptm_magic, _PT_MUTEX_MAGIC));
 
 	self = pthread__self();
 	owner = ptm->ptm_owner;

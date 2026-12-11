@@ -386,6 +386,12 @@ yesno:		if (sysctl(mib, mib_len, &value, &len, NULL, 0) == -1)
 		    NULL, NULL, NULL, SYSCTL_VERSION))      
 			return -1;              
 		break;
+#ifdef __minix
+	/* One priority for user threads (see minix/lib/libc/sys/sched_lwp.c). */
+	case _SC_SCHED_PRI_MIN:
+	case _SC_SCHED_PRI_MAX:
+		return 0;
+#else
 	case _SC_SCHED_PRI_MIN:
 		if (sysctlgetmibinfo("kern.sched.pri_min", &mib[0], &mib_len,
 		    NULL, NULL, NULL, SYSCTL_VERSION))
@@ -396,6 +402,7 @@ yesno:		if (sysctl(mib, mib_len, &value, &len, NULL, 0) == -1)
 		    NULL, NULL, NULL, SYSCTL_VERSION))
 			return -1;
 		break;
+#endif /* __minix */
 	case _SC_THREAD_DESTRUCTOR_ITERATIONS:
 		return _POSIX_THREAD_DESTRUCTOR_ITERATIONS;
 	case _SC_THREAD_KEYS_MAX:

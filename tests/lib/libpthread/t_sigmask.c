@@ -50,6 +50,11 @@ __RCSID("$NetBSD: t_sigmask.c,v 1.3 2013/10/19 17:45:01 christos Exp $");
 
 #include "h_common.h"
 
+#if defined(__minix) && !defined(SA_SIGINFO)
+/* No SA_SIGINFO on MINIX: the handlers here ignore their info and context. */
+#define SA_SIGINFO	0
+#endif
+
 static volatile sig_atomic_t flag;
 static volatile sig_atomic_t flag2;
 

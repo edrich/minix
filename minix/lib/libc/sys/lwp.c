@@ -11,6 +11,7 @@
 #include <ucontext.h>
 #include <lwp.h>
 #include <sys/lwp.h>
+#include <sys/lwpctl.h>
 #include <errno.h>
 #include <limits.h>
 #include <time.h>
@@ -121,6 +122,23 @@ _lwp_getprivate(void)
 	if (lwpcall(PM_LWP_GETPRIVATE, 0, 0, 0, 0, &m) < 0)
 		return NULL;
 	return (void *)m.m_pm_lc_lwp.ptr;
+}
+
+/* NetBSD maps a per-thread page the kernel updates with the CPU the thread
+ * runs on; libpthread spins on a mutex while its owner is on a CPU.  MINIX
+ * has no such page and one CPU: every thread gets the same read-only answer
+ * "not on a CPU", so libpthread never spins and parks at once. */
+int
+_lwp_ctl(int features, struct lwpctl **address)
+{
+	static lwpctl_t ctl = { .lc_curcpu = LWPCTL_CPU_NONE, .lc_pctr = 0 };
+
+	if (features & ~(LWPCTL_FEATURE_CURCPU | LWPCTL_FEATURE_PCTR)) {
+		errno = ENODEV;
+		return -1;
+	}
+	*address = &ctl;
+	return 0;
 }
 
 /* _lwp_park() in <lwp.h> is renamed to this (NetBSD 6 timespec ABI). */

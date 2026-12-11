@@ -385,7 +385,12 @@ __libc_thr_sigsetmask_stub(int h, const sigset_t *s, sigset_t *o)
 
 	CHECK_NOT_THREADED();
 
+#ifdef __minix
+	/* pthread_sigmask() returns the error, it does not set errno. */
+	return sigprocmask(h, s, o) == 0 ? 0 : errno;
+#else
 	return sigprocmask(h, s, o);
+#endif
 }
 
 thr_t

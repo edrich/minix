@@ -42,7 +42,9 @@ WARNS=5
 CPPFLAGS+=	-D_LIBC -DLIBC_SCCS -DSYSLIBC_SCCS -D_REENTRANT
 CPPFLAGS+=	-D_DIAGNOSTIC
 .else
-CPPFLAGS+=	-D_LIBC
+# _REENTRANT: libc's locks (malloc, stdio, ...) are real once libpthread
+# is loaded; without it they go to the thread stubs (Phase 13.4).
+CPPFLAGS+=	-D_LIBC -D_REENTRANT
 .if defined(MLIBDIR)
 CPPFLAGS+=	-DMLIBDIR=\"${MLIBDIR}\"
 .endif

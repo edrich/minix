@@ -59,7 +59,14 @@ __RCSID("$NetBSD: pthread.c,v 1.147.8.4 2023/12/09 13:36:03 martin Exp $");
 #include <unistd.h>
 #include <sched.h>
 
+#ifdef __minix
+#include <sys/exec.h>
+extern struct ps_strings *__ps_strings;
+#endif
+
+#ifndef __minix
 #include "atexit.h"
+#endif
 #include "pthread.h"
 #include "pthread_int.h"
 #include "pthread_makelwp.h"
@@ -137,10 +144,14 @@ __strong_alias(__libc_thr_init,pthread__init)
  * Static library kludge.  Place a reference to a symbol any library
  * file which does not already have a reference here.
  */
+#ifndef __minix
 extern int pthread__cancel_stub_binder;
+#endif
 
 void *pthread__static_lib_binder[] = {
+#ifndef __minix
 	&pthread__cancel_stub_binder,
+#endif
 	pthread_cond_init,
 	pthread_mutex_init,
 	pthread_rwlock_init,
@@ -168,9 +179,9 @@ pthread__init(void)
 	pthread_t first;
 	char *p;
 	int i;
-	int mib[2];
-	unsigned int value;
-	size_t len;
+	int mib[2] __unused;
+	unsigned int value __unused;
+	size_t len __unused;
 	extern int __isthreaded;
 
 	/*
@@ -189,12 +200,14 @@ pthread__init(void)
 	pthread__pagesize = (size_t)sysconf(_SC_PAGESIZE);
 	pthread__concurrency = (int)sysconf(_SC_NPROCESSORS_CONF);
 
+#ifdef VM_THREAD_GUARD_SIZE
 	mib[0] = CTL_VM;
 	mib[1] = VM_THREAD_GUARD_SIZE;
 	len = sizeof(value);
 	if (sysctl(mib, __arraycount(mib), &value, &len, NULL, 0) == 0)
 		pthread__guardsize = value;
 	else
+#endif
 		pthread__guardsize = pthread__pagesize;
 
 	/* Initialize locks first; they're needed elsewhere. */
@@ -445,6 +458,12 @@ pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 	else
 		return EINVAL;
 
+#ifdef __minix
+	/* No LWP_SUSPENDED (_lwp_suspend/_lwp_continue) on MINIX yet. */
+	if ((nattr.pta_flags & PT_FLAG_SUSPENDED) != 0)
+		return ENOTSUP;
+#endif
+
 	/* Fetch misc. attributes from the attr structure. */
 	name = NULL;
 	if ((p = nattr.pta_private) != NULL)
@@ -526,14 +545,21 @@ pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 #if defined(__HAVE_TLS_VARIANT_I) || defined(__HAVE_TLS_VARIANT_II)
 	private_area = newthread->pt_tls = _rtld_tls_allocate();
 	newthread->pt_tls->tcb_pthread = newthread;
+#elif defined(PTHREAD__MINIX_TCB)
+	private_area = newthread->pt_tls = &newthread->pt_tcb;
+	newthread->pt_tcb.tcb_self = &newthread->pt_tcb;
+	newthread->pt_tcb.tcb_dtv = NULL;
+	newthread->pt_tcb.tcb_pthread = newthread;
 #else
 	private_area = newthread;
 #endif
 
 	flag = LWP_DETACHED;
+#ifndef __minix
 	if ((newthread->pt_flags & PT_FLAG_SUSPENDED) != 0 ||
 	    (nattr.pta_flags & PT_FLAG_EXPLICIT_SCHED) != 0)
 		flag |= LWP_SUSPENDED;
+#endif
 
 	ret = pthread__makelwp(pthread__create_tramp, newthread, private_area,
 	    newthread->pt_stack.ss_sp, newthread->pt_stack.ss_size,
@@ -551,9 +577,13 @@ pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 			(void)pthread_setschedparam(newthread, p->ptap_policy,
 			    &p->ptap_sp);
 		}
+#ifndef __minix
+		/* MINIX: the thread runs already (no LWP_SUSPENDED); its
+		 * scheduling parameters are set just after its start. */
 		if ((newthread->pt_flags & PT_FLAG_SUSPENDED) == 0) {
 			(void)_lwp_continue(newthread->pt_lid);
 		}
+#endif
 	}
 
 	*thread = newthread;
@@ -658,9 +688,13 @@ pthread_exit(void *retval)
 		pthread_mutex_lock(&self->pt_lock);
 	}
 
+#ifndef __minix
+	/* MINIX: libc has no __cxa_thread_atexit (it needs __thread, D7);
+	 * libstdc++ runs thread_local destructors through a pthread key. */
 	pthread_mutex_unlock(&self->pt_lock);
 	__cxa_thread_run_atexit();
 	pthread_mutex_lock(&self->pt_lock);
+#endif
 
 	/* Perform cleanup of thread-specific data */
 	pthread__destroy_tsd(self);
@@ -1080,6 +1114,11 @@ pthread__errno(void)
 }
 
 ssize_t	_sys_write(int, const void *, size_t);
+#ifdef __minix
+#define	PTHREAD__WRITE	write		/* no _sys_* entry points */
+#else
+#define	PTHREAD__WRITE	_sys_write
+#endif
 
 void
 pthread__assertfunc(const char *file, int line, const char *function,
@@ -1099,7 +1138,7 @@ pthread__assertfunc(const char *file, int line, const char *function,
 	    function ? function : "",
 	    function ? "\"" : "");
 
-	_sys_write(STDERR_FILENO, buf, (size_t)len);
+	PTHREAD__WRITE(STDERR_FILENO, buf, (size_t)len);
 	(void)kill(getpid(), SIGABRT);
 
 	_exit(1);
@@ -1130,7 +1169,7 @@ pthread__errorfunc(const char *file, int line, const char *function,
 	    function ? "\"" : "");
 
 	if (pthread__diagassert & DIAGASSERT_STDERR)
-		_sys_write(STDERR_FILENO, buf, len);
+		PTHREAD__WRITE(STDERR_FILENO, buf, len);
 
 	if (pthread__diagassert & DIAGASSERT_SYSLOG)
 		syslog(LOG_DEBUG | LOG_USER, "%s", buf);
@@ -1304,9 +1343,9 @@ pthread__initmainstack(void)
 {
 	struct rlimit slimit;
 	const AuxInfo *aux;
-	size_t size, len;
-	int mib[2];
-	unsigned int value;
+	size_t size, len __unused;
+	int mib[2] __unused;
+	unsigned int value __unused;
 
 	_DIAGASSERT(_dlauxinfo() != NULL);
 
@@ -1317,11 +1356,13 @@ pthread__initmainstack(void)
 	pthread__main->pt_stack.ss_size = size;
 	pthread__main->pt_guardsize = pthread__pagesize;
 
+#ifdef VM_GUARD_SIZE
 	mib[0] = CTL_VM;
 	mib[1] = VM_GUARD_SIZE;
 	len = sizeof(value);
 	if (sysctl(mib, __arraycount(mib), &value, &len, NULL, 0) == 0)
 		pthread__main->pt_guardsize = value;
+#endif
 
 	for (aux = _dlauxinfo(); aux->a_type != AT_NULL; ++aux) {
 		if (aux->a_type == AT_STACKBASE) {
@@ -1334,6 +1375,17 @@ pthread__initmainstack(void)
 			break;
 		}
 	}
+#ifdef __minix
+	/* VFS gives AT_STACKBASE to dynamically linked programs only; a
+	 * static one finds the top of its stack above ps_strings, which
+	 * exec puts at the very top. */
+	if (pthread__main->pt_stack.ss_sp == NULL && __ps_strings != NULL) {
+		uintptr_t top = (uintptr_t)(__ps_strings + 1);
+
+		top = (top + pthread__pagesize - 1) & ~(pthread__pagesize - 1);
+		pthread__main->pt_stack.ss_sp = (char *)top - size;
+	}
+#endif
 }
 
 /*
@@ -1363,7 +1415,15 @@ pthread__initmain(pthread_t *newt)
 		    4 * pthread__pagesize / 1024);
 
 	*newt = pthread__main;
-#if defined(_PTHREAD_GETTCB_EXT)
+#if defined(PTHREAD__MINIX_TCB)
+	{
+		static struct tls_tcb main_tcb;
+
+		main_tcb.tcb_self = &main_tcb;
+		pthread__main->pt_tls = &main_tcb;
+		_lwp_setprivate(&main_tcb);
+	}
+#elif defined(_PTHREAD_GETTCB_EXT)
 	pthread__main->pt_tls = _PTHREAD_GETTCB_EXT();
 #elif defined(__HAVE___LWP_GETTCB_FAST)
 	pthread__main->pt_tls = __lwp_gettcb_fast();
