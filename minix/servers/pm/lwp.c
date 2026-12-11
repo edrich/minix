@@ -960,15 +960,19 @@ int do_lwp_park(void)
       m_in.m_lc_pm_lwp.arg2, m_in.m_lc_pm_lwp.ptr, &ticks)) != OK)
 	return(r);
 
+  /* A deadline that has passed wins over a pending unpark, which stays
+   * pending (a spurious wakeup of the next park): pthread_cond_timedwait
+   * with a past deadline must time out even when another thread's timed-out
+   * wait just passed it a signal (it passes the signal on in turn).
+   */
+  if (m_in.m_lc_pm_lwp.ptr != 0 && ticks == 0)
+	return(ETIMEDOUT);
   if (mp->mp_flags & UNPARK_PENDING) {
 	mp->mp_flags &= ~UNPARK_PENDING;
 	return(EALREADY);
   }
-  if (m_in.m_lc_pm_lwp.ptr != 0) {
-	if (ticks == 0)
-		return(ETIMEDOUT);
+  if (m_in.m_lc_pm_lwp.ptr != 0)
 	set_timer(&mp->mp_park_timer, ticks, park_timeout, mp->mp_endpoint);
-  }
   mp->mp_flags |= PARKED;
   return(SUSPEND);
 }

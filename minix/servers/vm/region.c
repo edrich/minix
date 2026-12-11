@@ -271,9 +271,12 @@ int map_ph_writept(struct vmproc *vmp, struct vir_region *vr,
 	assert(!(pr->offset % VM_PAGE_SIZE));
 	assert(pb->refcount > 0);
 
-	if(vr->flags & VR_NOACCESS) {
+	if((vr->flags & VR_NOACCESS) || pb->phys == MAP_NONE) {
 		/* mprotect(PROT_NONE): keep the page, but not in the page
-		 * table, so every access faults (and is refused). */
+		 * table, so every access faults (and is refused).  A block
+		 * without a frame yet (Phase 13: another thread's page fault
+		 * on it waits for VFS, e.g. while this thread forks) stays out
+		 * of the page table too; an access faults and is handled. */
 		if(pt_writemap(vmp, &vmp->vm_pt, vr->vaddr + pr->offset,
 		    MAP_NONE, VM_PAGE_SIZE, 0, WMF_OVERWRITE) != OK) {
 			printf("VM: map_writept: pt_writemap failed\n");

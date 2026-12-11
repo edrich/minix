@@ -86,11 +86,43 @@ _rtld_bind_start:	# (obj, reloff)
 	pushq	%r10
 	pushq	%r11
 
+#ifdef __minix
+	# MINIX: the binder reaches libc code built with SSE (_lwp_self() and
+	# _syscall() from the rtld locks, Phase 13.4): keep the SSE argument
+	# registers of the call being bound, and call it with %rsp % 16 == 0
+	# (here %rsp % 16 == 8; 8 * 16 bytes for %xmm0-7, plus 8).
+	subq	$136,%rsp
+	movdqu	%xmm0,0(%rsp)
+	movdqu	%xmm1,16(%rsp)
+	movdqu	%xmm2,32(%rsp)
+	movdqu	%xmm3,48(%rsp)
+	movdqu	%xmm4,64(%rsp)
+	movdqu	%xmm5,80(%rsp)
+	movdqu	%xmm6,96(%rsp)
+	movdqu	%xmm7,112(%rsp)
+
+	movq	216(%rsp),%rdi
+	movq	224(%rsp),%rsi
+
+	call	_rtld_bind		# call the binder
+	movq	%rax,224(%rsp)		# store function in obj
+
+	movdqu	0(%rsp),%xmm0
+	movdqu	16(%rsp),%xmm1
+	movdqu	32(%rsp),%xmm2
+	movdqu	48(%rsp),%xmm3
+	movdqu	64(%rsp),%xmm4
+	movdqu	80(%rsp),%xmm5
+	movdqu	96(%rsp),%xmm6
+	movdqu	112(%rsp),%xmm7
+	addq	$136,%rsp
+#else
 	movq	80(%rsp),%rdi
 	movq	88(%rsp),%rsi
 
 	call	_rtld_bind		# call the binder
 	movq	%rax,88(%rsp)		# store function in obj
+#endif
 
 	popq	%r11
 	popq	%r10
