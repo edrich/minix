@@ -45,7 +45,19 @@ int
 do_fork(void)
 {
 /* The process pointed to by 'mp' has forked.  Create a child process. */
-  register struct mproc *rmp;	/* pointer to parent */
+  return fork_proc(mp, mp);
+}
+
+/*===========================================================================*
+ *				fork_proc				     *
+ *===========================================================================*/
+int
+fork_proc(struct mproc *rmp, struct mproc *src)
+{
+/* Fork process 'rmp'; the calling slot 'src' is the process itself or one of
+ * its threads (Phase 13), whose registers, TLS base and signal mask the
+ * child gets.  The child has one thread.
+ */
   register struct mproc *rmc;	/* pointer to child */
   pid_t new_pid;
   static unsigned int next_child = 0;
@@ -56,7 +68,6 @@ do_fork(void)
  /* If tables might fill up during FORK, don't even start since recovery half
   * way through is such a nuisance.
   */
-  rmp = mp;
   if ((procs_in_use == NR_PROCS) ||
   		(procs_in_use >= NR_PROCS-LAST_FEW && rmp->mp_effuid != 0))
   {
@@ -75,7 +86,7 @@ do_fork(void)
 	panic("do_fork finds wrong child slot: %d", next_child);
 
   /* Memory part of the forking. */
-  if((s=vm_fork(rmp->mp_endpoint, next_child, &child_ep)) != OK) {
+  if((s=vm_fork(src->mp_endpoint, next_child, &child_ep)) != OK) {
 	return s;
   }
 
@@ -89,7 +100,11 @@ do_fork(void)
   init_timer(&rmc->mp_park_timer);
   rmc->mp_sigact = mpsigact[next_child];	/* restore mp_sigact ptr */
   memcpy(rmc->mp_sigact, rmp->mp_sigact, sizeof(mpsigact[next_child]));
-  rmc->mp_parent = who_p;			/* record child's parent */
+  rmc->mp_parent = (int) (rmp - mproc);	/* record child's parent */
+  rmc->mp_forker = src->mp_endpoint;	/* answered when VFS is done */
+  rmc->mp_lwp_caller = NONE;
+  rmc->mp_sigmask = src->mp_sigmask;	/* the calling thread's */
+  rmc->mp_private = src->mp_private;
   /* POSIX: the child starts with no pending signals. */
   (void) sigemptyset(&rmc->mp_sigpending);
   (void) sigemptyset(&rmc->mp_ksigpending);
@@ -127,7 +142,7 @@ do_fork(void)
   memset(&m, 0, sizeof(m));
   m.m_type = VFS_PM_FORK;
   m.VFS_PM_ENDPT = rmc->mp_endpoint;
-  m.VFS_PM_PENDPT = rmp->mp_endpoint;
+  m.VFS_PM_PENDPT = src->mp_endpoint;
   m.VFS_PM_CPID = rmc->mp_pid;
   m.VFS_PM_REUID = -1;	/* Not used by VFS_PM_FORK */
   m.VFS_PM_REGID = -1;	/* Not used by VFS_PM_FORK */
@@ -198,6 +213,8 @@ do_srv_fork(void)
   rmc->mp_sigact = mpsigact[next_child];	/* restore mp_sigact ptr */
   memcpy(rmc->mp_sigact, rmp->mp_sigact, sizeof(mpsigact[next_child]));
   rmc->mp_parent = who_p;			/* record child's parent */
+  rmc->mp_forker = NONE;		/* no reply from VFS_PM_SRV_FORK */
+  rmc->mp_lwp_caller = NONE;
   /* POSIX: the child starts with no pending signals. */
   (void) sigemptyset(&rmc->mp_sigpending);
   (void) sigemptyset(&rmc->mp_ksigpending);
@@ -310,9 +327,11 @@ exit_proc(
   proc_nr = (int) (rmp - mproc);	/* get process slot number */
   proc_nr_e = rmp->mp_endpoint;
 
-  /* The process's other threads end first (Phase 13). */
-  if (rmp->mp_nlwps > 0)
-	lwp_destroy_all(rmp);
+  /* The process's threads end first (Phase 13); then exit_proc() runs
+   * again, from lwp_drained().
+   */
+  if (rmp->mp_nlwps > 0 && !lwp_drain(rmp, NULL, exit_status, dump_core))
+	return;
 
   /* Remember a session leader's process group. */
   procgrp = (rmp->mp_pid == mp->mp_procgrp) ? mp->mp_procgrp : 0;
@@ -442,6 +461,11 @@ void exit_restart(struct mproc *rmp)
  * exit code.
  */
   int r;
+
+  if (rmp->mp_flags & LWP) {
+	lwp_exit_restart(rmp);	/* a thread ended (Phase 13) */
+	return;
+  }
 
   if((r = sched_stop(rmp->mp_scheduler, rmp->mp_endpoint)) != OK) {
  	/* If the scheduler refuses to give up scheduling, there is
@@ -856,3 +880,24 @@ cleanup(
   procs_in_use--;
 }
 
+
+/*===========================================================================*
+ *				fork_caller				     *
+ *===========================================================================*/
+int
+fork_caller(struct mproc *rmc)
+{
+/* The slot that forked child 'rmc' (the parent or one of its threads), to
+ * answer; -1 if it is gone or ending.
+ */
+  struct mproc *rmp;
+  int slot;
+
+  if (rmc->mp_forker == NONE || pm_isokendpt(rmc->mp_forker, &slot) != OK)
+	return(-1);
+  rmp = &mproc[slot];
+  if ((rmp->mp_flags & (IN_USE | EXITING | LWP_ENDING | LWP_ZOMBIE)) !=
+      IN_USE || rmp->mp_endpoint != rmc->mp_forker)
+	return(-1);
+  return(slot);
+}

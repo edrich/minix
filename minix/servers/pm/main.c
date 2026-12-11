@@ -77,8 +77,8 @@ main(void)
 	mp = &mproc[who_p];	/* process slot of caller */
 	call_nr = m_in.m_type;	/* system call number */
 
-	/* Drop delayed calls from exiting processes. */
-	if (mp->mp_flags & EXITING)
+	/* Drop delayed calls from exiting processes, and threads. */
+	if (mp->mp_flags & (EXITING | LWP_ENDING))
 		continue;
 
 	if (IS_VFS_PM_RS(call_nr) && who_e == VFS_PROC_NR) {
@@ -150,6 +150,8 @@ static int sef_cb_init_fresh(int UNUSED(type), sef_init_info_t *UNUSED(info))
   for (rmp=&mproc[0]; rmp<&mproc[NR_PROCS]; rmp++) {
 	init_timer(&rmp->mp_timer);
 	init_timer(&rmp->mp_park_timer);
+	rmp->mp_lwp_caller = NONE;
+	rmp->mp_forker = NONE;
 	rmp->mp_magic = MP_MAGIC;
 	rmp->mp_sigact = mpsigact[rmp - mproc];
 	rmp->mp_eventsub = NO_EVENTSUB;
@@ -346,8 +348,8 @@ handle_vfs_reply(void)
 	break;
 
   case VFS_PM_SETSID_REPLY:
-	/* Wake up the original caller */
-	reply(rmp-mproc, rmp->mp_procgrp);
+	/* Wake up the original caller (maybe a thread of the process) */
+	reply(rmp-mproc, lwp_leader(rmp)->mp_procgrp);
 
 	break;
 
@@ -386,22 +388,32 @@ handle_vfs_reply(void)
 		exit_proc(rmp, -1, FALSE /*dump_core*/);
 
 		/* Wake up the parent with a failed fork (unless dead) */
-		if (!new_parent)
-			reply(rmp->mp_parent, -1);
+		if (!new_parent && (r = fork_caller(rmp)) >= 0)
+			reply(r, -1);
 	}
 	else {
 		/* Wake up the child */
 		reply(proc_n, OK);
 
-		/* Wake up the parent, unless the parent is already dead */
-		if (!new_parent)
-			reply(rmp->mp_parent, rmp->mp_pid);
+		/* Wake up the parent (the thread that forked), unless dead */
+		if (!new_parent && (r = fork_caller(rmp)) >= 0)
+			reply(r, rmp->mp_pid);
 	}
 
 	break;
 
   case VFS_PM_SRV_FORK_REPLY:
 	/* Nothing to do */
+
+	break;
+
+  case VFS_PM_LWP_CREATE_REPLY:
+	lwp_vfs_created(rmp);
+
+	break;
+
+  case VFS_PM_EXEC_CHECK_REPLY:
+	lwp_exec_checked(rmp, m_in.VFS_PM_STATUS);
 
 	break;
 
@@ -426,4 +438,6 @@ handle_vfs_reply(void)
   /* Now that the process is idle again, look at pending signals */
   if ((rmp->mp_flags & (IN_USE | EXITING)) == IN_USE)
 	  restart_sigs(rmp);
+  else if (rmp->mp_flags & IN_USE)
+	  lwp_drain_poke(rmp);	/* a draining process waited for this */
 }

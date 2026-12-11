@@ -16,6 +16,8 @@ void publish_event(struct mproc *rmp);
 
 /* exec.c */
 int do_exec(void);
+void lwp_exec_drained(struct mproc *rml);
+void lwp_exec_checked(struct mproc *rmp, int result);
 int do_newexec(void);
 int do_execrestart(void);
 void exec_restart(struct mproc *rmp, int result, vir_bytes pc, vir_bytes sp,
@@ -23,6 +25,8 @@ void exec_restart(struct mproc *rmp, int result, vir_bytes pc, vir_bytes sp,
 
 /* forkexit.c */
 int do_fork(void);
+int fork_proc(struct mproc *rmp, struct mproc *src);
+int fork_caller(struct mproc *rmc);
 int do_srv_fork(void);
 int do_exit(void);
 void exit_proc(struct mproc *rmp, int exit_status, int dump_core);
@@ -50,7 +54,16 @@ int do_lwp_unpark_all(void);
 int do_lwp_setname(void);
 int do_lwp_getname(void);
 int lwp_call(int call_nr);
-void lwp_destroy_all(struct mproc *rml);
+struct mproc *lwp_leader(struct mproc *rmp);
+int lwp_drain(struct mproc *rml, struct mproc *caller, int exit_status,
+	int dump_core);
+void lwp_drain_poke(struct mproc *rmp);
+void lwp_vfs_created(struct mproc *rmt);
+void lwp_exit_restart(struct mproc *rmt);
+void lwp_end_detached(struct mproc *rmt);
+int lwp_restart_sigs(struct mproc *rmp);
+void lwp_set_nice(struct mproc *rml, int nice);
+extern struct mproc *lwp_caller;
 struct mproc *lwp_pick(struct mproc *rml, int signo);
 void lwp_sync_sigstate(struct mproc *rmp);
 void lwp_check_group_pending(struct mproc *rmt);

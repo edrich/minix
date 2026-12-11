@@ -1,4 +1,19 @@
 20261211:
+	Kernel threads in VFS (PLAN.md Phase 13.3): threads make VFS calls
+	and block in VFS independently, sharing the process's file
+	descriptors, directories, umask and credentials; fork, exec,
+	set*id, setsid and setgroups work from any thread, and exec or exit
+	end the other threads first, including those blocked in VFS.  VFS's
+	per-process table splits into a per-thread part and a per-process
+	part (struct fproc_proc), so IS, which reads that table, must be
+	rebuilt with VFS.  New VFS_PM_LWP_CREATE and VFS_PM_EXEC_CHECK
+	requests (VFS checks an exec before PM ends a process's threads for
+	it; libexec gains libexec_check_elf()), and getepinfo(2) on a
+	thread's endpoint answers for its process.  Rebuild the kernel, PM,
+	VFS, IS, libexec and libsys, and install a new boot image.  test110
+	covers this.
+
+20261211:
 	Kernel threads, PM semantics (PLAN.md Phase 13.2): the rest of the
 	_lwp_* calls (wait, detach, kill, wakeup, park/unpark, private,
 	name) as new PM calls, per-thread signal masks and delivery, the

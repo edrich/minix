@@ -92,6 +92,9 @@ EXTERN struct mproc {
   minix_timer_t mp_park_timer;	/* _lwp_park() timeout */
   lwpid_t mp_wlid;		/* _lwp_wait(): the thread waited for, or 0 */
   vir_bytes mp_private;		/* _lwp_getprivate() */
+  endpoint_t mp_lwp_caller;	/* leader, LWP_DRAIN/exec: the exec caller */
+  endpoint_t mp_forker;		/* fork child: the slot to answer */
+  message mp_lwp_msg;		/* a thread in exec: its call to PM */
 
   int mp_magic;			/* sanity check, MP_MAGIC */
 } mproc[NR_PROCS];
@@ -123,5 +126,9 @@ EXTERN struct mproc {
 #define LWP_WAITING	0x1000000 /* suspended in _lwp_wait() */
 #define UNPARK_PENDING	0x2000000 /* the next _lwp_park() returns at once */
 #define LEADER_EXITED	0x4000000 /* first thread ended, others run on */
+#define LWP_ENDING	0x8000000 /* thread ends once VFS answers its call */
+#define LWP_DRAIN	0x10000000 /* leader: its threads are ending, then */
+#define DRAIN_CORE	0x20000000 /* ... the process dumps core, or */
+#define DRAIN_EXEC	0x40000000 /* ... the caller's mp_lwp_msg is executed */
 
 #define MP_MAGIC	0xC0FFEE0

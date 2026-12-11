@@ -403,6 +403,7 @@ static int sef_cb_init_fresh(int UNUSED(type), sef_init_info_t *info)
 
   /* Initialize proc endpoints to NONE */
   for (rfp = &fproc[0]; rfp < &fproc[NR_PROCS]; rfp++) {
+	rfp->fp_grp = rfp;
 	rfp->fp_endpoint = NONE;
 	rfp->fp_pid = PID_FREE;
   }
@@ -677,6 +678,7 @@ void service_pm_postponed(void)
   memset(&m_out, 0, sizeof(m_out));
 
   switch(job_call_nr) {
+  case VFS_PM_EXEC_CHECK:
   case VFS_PM_EXEC:
 	proc_e = job_m_in.VFS_PM_ENDPT;
 	exec_path = (vir_bytes) job_m_in.VFS_PM_PATH;
@@ -688,10 +690,11 @@ void service_pm_postponed(void)
 	assert(proc_e == fp->fp_endpoint);
 
 	r = pm_exec(exec_path, exec_path_len, stack_frame, stack_frame_len,
-		&pc, &newsp, &ps_str);
+		&pc, &newsp, &ps_str, job_call_nr == VFS_PM_EXEC_CHECK);
 
 	/* Reply status to PM */
-	m_out.m_type = VFS_PM_EXEC_REPLY;
+	m_out.m_type = (job_call_nr == VFS_PM_EXEC_CHECK) ?
+	    VFS_PM_EXEC_CHECK_REPLY : VFS_PM_EXEC_REPLY;
 	m_out.VFS_PM_ENDPT = proc_e;
 	m_out.VFS_PM_PC = (void *) pc;
 	m_out.VFS_PM_STATUS = r;
@@ -826,6 +829,7 @@ static void service_pm(void)
 	break;
 
   case VFS_PM_EXEC:
+  case VFS_PM_EXEC_CHECK:
   case VFS_PM_EXIT:
   case VFS_PM_DUMPCORE:
   case VFS_PM_UNPAUSE:
@@ -873,6 +877,16 @@ static void service_pm(void)
 		m_out.VFS_PM_ENDPT = proc_e;
 	}
 	break;
+  case VFS_PM_LWP_CREATE:
+	{
+		endpoint_t proc_e = m_in.VFS_PM_ENDPT;
+
+		pm_lwp_create(m_in.VFS_PM_PENDPT, proc_e);
+		m_out.m_type = VFS_PM_LWP_CREATE_REPLY;
+		m_out.VFS_PM_ENDPT = proc_e;
+	}
+	break;
+
   case VFS_PM_SETGROUPS:
 	{
 		endpoint_t proc_e;

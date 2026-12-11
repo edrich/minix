@@ -329,8 +329,8 @@ char mount_label[LABEL_MAX] )
 
 	/* Replace all root and working directories */
 	for (i = 0, tfp = fproc; i < NR_PROCS; i++, tfp++) {
-		if (tfp->fp_pid == PID_FREE)
-			continue;
+		if (tfp->fp_pid == PID_FREE || fp_is_lwp(tfp))
+			continue;	/* free, or shares its process's */
 
 #define		MAKEROOT(what) { 			\
 			if (what) put_vnode(what);	\

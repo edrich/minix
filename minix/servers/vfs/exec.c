@@ -183,11 +183,16 @@ static int vfs_memmap(struct exec_info *execi,
  *				pm_exec					     *
  *===========================================================================*/
 int pm_exec(vir_bytes path, size_t path_len, vir_bytes frame, size_t frame_len,
-	vir_bytes *pc, vir_bytes *newsp, vir_bytes *UNUSED(ps_str))
+	vir_bytes *pc, vir_bytes *newsp, vir_bytes *UNUSED(ps_str), int check_only)
 {
 /* Perform the execve(name, argv, envp) call.  The user library builds a
  * complete stack image, including pointers, args, environ, etc.  The stack
  * is copied to a buffer inside VFS, and then to the new core image.
+ *
+ * With 'check_only', only make the checks that come before the process is
+ * changed in any way, and report whether they pass: PM asks before it ends
+ * the other threads of a process for an exec (Phase 13), as these stay if
+ * the exec fails.
  *
  * ps_str is not currently used, but may be if the ps_strings structure has to
  * be moved to another location.
@@ -287,7 +292,9 @@ int pm_exec(vir_bytes path, size_t path_len, vir_bytes frame, size_t frame_len,
 	/* The interpreter (loader) needs an fd to the main program,
 	 * which is currently in finalexec
 	 */
-	if ((r = execi.elf_main_fd =
+	if (check_only)
+		r = OK;		/* no fd for a check */
+	else if ((r = execi.elf_main_fd =
 	    common_open(finalexec, O_RDONLY, 0, TRUE /*for_exec*/)) < 0) {
 		printf("VFS: exec: dynamic: open main exec failed %s (%d)\n",
 			fullpath, r);
@@ -311,6 +318,12 @@ int pm_exec(vir_bytes path, size_t path_len, vir_bytes frame, size_t frame_len,
 	strlcpy(fullpath, elf_interpreter, PATH_MAX);
 	strlcpy(firstexec, elf_interpreter, PATH_MAX);
 	Get_read_vp(execi, fullpath, 0, 0, &resolve, fp);
+  }
+
+  if (check_only) {
+	execi.args.filesize = execi.vp->v_size;
+	r = libexec_check_elf(&execi.args);
+	goto pm_execfinal;
   }
 
   /* We also want an FD for VM to mmap() the process in if possible. */

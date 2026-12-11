@@ -180,7 +180,7 @@ int do_getepinfo(void)
   ep = m_in.m_lsys_pm_getepinfo.endpt;
   if (pm_isokendpt(ep, &slot) != OK)
 	return(ESRCH);
-  rmp = &mproc[slot];
+  rmp = lwp_leader(&mproc[slot]);	/* a thread: its process (Phase 13) */
 
   mp->mp_reply.m_pm_lsys_getepinfo.uid = rmp->mp_realuid;
   mp->mp_reply.m_pm_lsys_getepinfo.euid = rmp->mp_effuid;
@@ -287,6 +287,7 @@ do_getsetpriority(void)
 	}
 
 	rmp->mp_nice = arg_pri;
+	lwp_set_nice(rmp, arg_pri);	/* every thread of the process */
 	return(OK);
 }
 

@@ -124,13 +124,14 @@ int elf_has_interpreter(char *exec_hdr,		/* executable header */
   return 0;
 }
 
-int libexec_load_elf(struct exec_info *execi)
+int libexec_check_elf(struct exec_info *execi)
 {
+/* The checks libexec_load_elf() makes before it wipes out the target
+ * process: an exec that passes them only fails for want of resources.
+ */
 	Elf_Ehdr *hdr = NULL;
 	Elf_Phdr *phdr = NULL;
-	int e, i = 0;
-	int first = 1;
-	vir_bytes startv = 0, stacklow;
+	int e, i;
 
 	assert(execi != NULL);
 	assert(execi->hdr != NULL);
@@ -147,6 +148,31 @@ int libexec_load_elf(struct exec_info *execi)
 	      return ENOEXEC;
 	}
 
+	for (i = 0; i < hdr->e_phnum; i++) {
+		Elf_Phdr *ph = &phdr[i];
+		off_t file_limit = ph->p_offset + ph->p_filesz;
+		/* sanity check binary before wiping out the target process */
+		if(execi->filesize < file_limit) {
+			return ENOEXEC;
+		}
+	}
+
+	return OK;
+}
+
+int libexec_load_elf(struct exec_info *execi)
+{
+	Elf_Ehdr *hdr = NULL;
+	Elf_Phdr *phdr = NULL;
+	int e, i = 0;
+	int first = 1;
+	vir_bytes startv = 0, stacklow;
+
+	if((e=libexec_check_elf(execi)) != OK)
+		return e;
+	if((e=elf_unpack(execi->hdr, execi->hdr_len, &hdr, &phdr)) != OK)
+		return e;
+
 	execi->stack_size = roundup(execi->stack_size, PAGE_SIZE);
 	execi->stack_high = rounddown(execi->stack_high, PAGE_SIZE);
 	stacklow = execi->stack_high - execi->stack_size;
@@ -156,15 +182,6 @@ int libexec_load_elf(struct exec_info *execi)
 	assert(execi->allocmem_prealloc_cleared);
 	assert(execi->allocmem_prealloc_junk);
 	assert(execi->allocmem_ondemand);
-
-	for (i = 0; i < hdr->e_phnum; i++) {
-		Elf_Phdr *ph = &phdr[i];
-		off_t file_limit = ph->p_offset + ph->p_filesz;
-		/* sanity check binary before wiping out the target process */
-		if(execi->filesize < file_limit) {
-			return ENOEXEC;
-		}
-	}
 
 	if(execi->clearproc) execi->clearproc(execi);
 

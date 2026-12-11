@@ -285,6 +285,12 @@ static void try_resume_proc(struct mproc *rmp)
   if (rmp->mp_flags & (VFS_CALL | EVENT_CALL | EXITING))
 	return;
 
+  /* Nor a thread that is ending, or a first thread that has ended or whose
+   * other threads are being ended (Phase 13): these stay stopped.
+   */
+  if (rmp->mp_flags & (LWP_ENDING | LWP_ZOMBIE | LEADER_EXITED | LWP_DRAIN))
+	return;
+
   if ((r = sys_resume(rmp->mp_endpoint)) != OK)
 	panic("sys_resume failed: %d", r);
 
@@ -314,8 +320,8 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
 #endif
 	return EDEADEPT; /* process is gone. */
   }
-  if (rmp->mp_flags & LWP_ZOMBIE)
-	return EDEADEPT;
+  if (rmp->mp_flags & (LWP_ZOMBIE | LWP_ENDING))
+	return EDEADEPT;		/* an ended or ending thread */
   proc_id = rmp->mp_pid;
   mp = &mproc[0];			/* pretend signals are from PM */
   mp->mp_procgrp = rmp->mp_procgrp;	/* get process group right */
@@ -424,8 +430,8 @@ sig_proc(
   if ((rmp->mp_flags & (IN_USE | EXITING)) != IN_USE) {
 	panic("PM: signal %d sent to exiting process %d\n", signo, slot);
   }
-  if (rmp->mp_flags & LWP_ZOMBIE)
-	return;			/* an ended thread */
+  if (rmp->mp_flags & (LWP_ZOMBIE | LWP_ENDING))
+	return;			/* an ended or ending thread */
 
   /* A signal for a process with threads (Phase 13) goes to its first thread
    * unless that blocks it or cannot take it now, else to another thread
@@ -738,7 +744,12 @@ restart_sigs(struct mproc *rmp)
 /* VFS has replied to a request from us; do signal-related work.
  */
 
-  if (rmp->mp_flags & (VFS_CALL | EVENT_CALL | EXITING)) return;
+  if (rmp->mp_flags & (VFS_CALL | EVENT_CALL)) return;
+
+  /* Threads (Phase 13): ending, draining, ended first thread. */
+  if (lwp_restart_sigs(rmp)) return;
+
+  if (rmp->mp_flags & EXITING) return;
 
   if (rmp->mp_flags & TRACE_EXIT) {
 	/* Tracer requested exit with specific exit value */
@@ -799,17 +810,6 @@ unpause(
 	 */
 	stop_proc(rmp, FALSE /*may_delay*/);
 
-	return TRUE;
-  }
-
-  /* A thread (Phase 13) makes no VFS calls yet: once it is stopped, it is
-   * unpaused.  This also covers the thread that is making the current call
-   * to PM: the handler is set up before the reply, as for SIGSUSPENDED.
-   */
-  if (rmp->mp_flags & LWP) {
-	if (!(rmp->mp_flags & PROC_STOPPED) && !stop_proc(rmp, TRUE /*may_delay*/))
-		return FALSE;
-	rmp->mp_flags |= UNPAUSED;
 	return TRUE;
   }
 
@@ -910,12 +910,9 @@ sig_send(
 	/* If the process was not suspended in PM, VFS must first have
 	 * confirmed that it has tried to unsuspend any blocking call. Thus, we
 	 * got here from restart_sigs() as part of handling PM_UNPAUSE_REPLY,
-	 * and restart_sigs() will resume the process later.  A thread (Phase
-	 * 13) was only stopped by unpause(): resume it now.
+	 * and restart_sigs() will resume the process later.
 	 */
 	assert(rmp->mp_flags & UNPAUSED);
-	if (rmp->mp_flags & LWP)
-		try_resume_proc(rmp);
   }
 
   return(TRUE);

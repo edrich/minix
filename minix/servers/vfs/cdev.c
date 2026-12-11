@@ -184,7 +184,7 @@ cdev_opcl(int op, dev_t dev, int fd, int flags)
 	 * else's controlling tty.  For performance reasons, only search the
 	 * full process table if this driver has set controlling TTYs before.
 	 */
-	if (!(fp->fp_flags & FP_SESLDR) || fp->fp_tty != 0) {
+	if (!fp->fp_sesldr || fp->fp_tty != 0) {
 		flags |= O_NOCTTY;
 	} else if (!(flags & O_NOCTTY) && dp->dmap_seen_tty) {
 		for (rfp = &fproc[0]; rfp < &fproc[NR_PROCS]; rfp++)

@@ -20,13 +20,22 @@
  * (LEADER_EXITED): its slot then only holds the process; the last thread to
  * end exits the process with status 0.
  *
- * VFS does not know threads yet (13.3): a thread may not make the calls PM
- * forwards to VFS (fork, exec, set*id, setsid, ...), see lwp_call().
+ * VFS knows threads too (13.3): a new thread is scheduled once VFS has its
+ * slot (VFS_PM_LWP_CREATE), and a thread ends in two steps, VFS first
+ * (VFS_PM_EXIT for its slot, which interrupts a call blocked there), then
+ * the kernel, scheduler and VM (lwp_exit_restart).  exit() and exec() "drain"
+ * the process first: its other threads end (and for exec from a thread, the
+ * first thread's sleep is interrupted), and only then does the exit or exec
+ * go on, on the first thread's slot (LWP_DRAIN).
  *
  * The entry points into this file are:
  *   do_lwp_*:		the PM_LWP_* calls
  *   lwp_call:		dispatch a call made by a thread
- *   lwp_destroy_all:	end all threads of a process (exit, exec)
+ *   lwp_drain:		end the other threads of a process (exit, exec)
+ *   lwp_drain_poke:	something a drain waits for happened
+ *   lwp_vfs_created:	VFS knows a new thread
+ *   lwp_exit_restart:	VFS released an ending thread
+ *   lwp_exec_restart:	the exec of a drained process finished
  *   lwp_pick:		a thread to take a signal for its process
  *   lwp_sync_sigstate:	copy the process's signal actions to its threads
  *   lwp_check_group_pending: a thread takes the process's pending signals
@@ -52,7 +61,14 @@
 /* The calls PM suspends a slot in; a caught signal interrupts them. */
 #define PM_SUSPENDED	(WAITING | SIGSUSPENDED | PARKED | LWP_WAITING)
 
+/* lwp_as_process(): the thread making the call, which VFS requests are for
+ * (do_set); NULL otherwise.
+ */
+struct mproc *lwp_caller = NULL;
+
 static void park_timeout(int arg);
+static void lwp_ended(struct mproc *rmt);
+static void lwp_leader_ended(struct mproc *rml);
 
 /*===========================================================================*
  *				lwp_leader_of				     *
@@ -84,8 +100,8 @@ static struct mproc *lwp_next(struct mproc *rmt, int leader)
 static int lwp_live(struct mproc *rmt)
 {
 /* Is this a running (not ended, not exiting) thread? */
-  return (rmt->mp_flags & (IN_USE | EXITING | LWP_ZOMBIE | LEADER_EXITED)) ==
-      IN_USE;
+  return (rmt->mp_flags & (IN_USE | EXITING | LWP_ZOMBIE | LEADER_EXITED |
+      LWP_ENDING)) == IN_USE;
 }
 
 /*===========================================================================*
@@ -98,7 +114,7 @@ static int lwp_nlive(int leader)
   int n = 0;
 
   for (rmt = lwp_next(NULL, leader); rmt != NULL; rmt = lwp_next(rmt, leader))
-	if (!(rmt->mp_flags & LWP_ZOMBIE))
+	if (lwp_live(rmt))
 		n++;
   return n;
 }
@@ -126,43 +142,96 @@ static struct mproc *lwp_find(int leader, lwpid_t lid, int zombies)
   }
   if (!(rmt->mp_flags & LWP) || rmt->mp_leader != leader)
 	return NULL;
-  if ((rmt->mp_flags & LWP_ZOMBIE) && !zombies)
-	return NULL;
+  if ((rmt->mp_flags & (LWP_ZOMBIE | EXITING | LWP_ENDING)) && !zombies)
+	return NULL;			/* ended, or ending */
   return rmt;
 }
 
 /*===========================================================================*
- *				lwp_teardown				     *
+ *				lwp_leader				     *
  *===========================================================================*/
-static void lwp_teardown(struct mproc *rmt)
+struct mproc *lwp_leader(struct mproc *rmp)
 {
-/* A thread ends: stop it, then take it out of the kernel, the scheduler and
- * VM (which leaves the shared address space alone).  The PM slot stays.
+/* The slot of the process 'rmp' is (a thread of). */
+  return &mproc[lwp_leader_of(rmp)];
+}
+
+/*===========================================================================*
+ *				lwp_end					     *
+ *===========================================================================*/
+static void lwp_end(struct mproc *rmt)
+{
+/* Start ending the thread 'rmt': stop it, drop what it sleeps on in PM, and
+ * have VFS release its slot (interrupting a call blocked there).  The rest
+ * follows in lwp_exit_restart() once VFS (and process event subscribers)
+ * are done.  If VFS is busy with a request for the slot, that is first.
  */
-  endpoint_t ep;
+  message m;
   int r;
 
-  assert((rmt->mp_flags & (IN_USE | LWP | LWP_ZOMBIE)) == (IN_USE | LWP));
-  ep = rmt->mp_endpoint;
+  assert((rmt->mp_flags & (IN_USE | LWP)) == (IN_USE | LWP));
+  if (rmt->mp_flags & (EXITING | LWP_ZOMBIE))
+	return;				/* ending already */
 
-  if (rmt->mp_flags & PARKED)
-	cancel_timer(&rmt->mp_park_timer);
   if (!(rmt->mp_flags & PROC_STOPPED)) {
-	if ((r = sys_stop(ep)) != OK)
-		panic("lwp_teardown: sys_stop failed: %d", r);
+	if ((r = sys_stop(rmt->mp_endpoint)) != OK)
+		panic("lwp_end: sys_stop failed: %d", r);
+	rmt->mp_flags |= PROC_STOPPED;
   }
-  if ((r = vm_willexit(ep)) != OK)
-	panic("lwp_teardown: vm_willexit failed: %d", r);
+  if (rmt->mp_flags & PARKED)
+	lwp_unpark_cancel(rmt);
+  rmt->mp_flags &= ~(WAITING | SIGSUSPENDED | LWP_WAITING | UNPARK_PENDING);
+
+  if (rmt->mp_flags & (VFS_CALL | EVENT_CALL)) {
+	rmt->mp_flags |= LWP_ENDING;	/* see lwp_drain_poke() */
+	return;
+  }
+
+  rmt->mp_flags &= ~(LWP_ENDING | UNPAUSED | DELAY_CALL);
+  memset(&m, 0, sizeof(m));
+  m.m_type = VFS_PM_EXIT;
+  m.VFS_PM_ENDPT = rmt->mp_endpoint;
+  tell_vfs(rmt, &m);
+  rmt->mp_flags |= EXITING;
+}
+
+/*===========================================================================*
+ *				lwp_end_detached			     *
+ *===========================================================================*/
+void lwp_end_detached(struct mproc *rmt)
+{
+/* End the thread 'rmt' and reap it at once (the caller of an exec). */
+  rmt->mp_flags |= DETACHED_LWP;
+  lwp_end(rmt);
+}
+
+/*===========================================================================*
+ *				lwp_exit_restart			     *
+ *===========================================================================*/
+void lwp_exit_restart(struct mproc *rmt)
+{
+/* VFS has released the ending thread 'rmt': take it out of the scheduler,
+ * the kernel and VM (which leaves the shared address space alone).  The PM
+ * slot stays until the thread is reaped.
+ */
+  endpoint_t ep = rmt->mp_endpoint;
+  int r;
+
+  assert((rmt->mp_flags & (IN_USE | LWP | EXITING)) == (IN_USE | LWP | EXITING));
+
   if (rmt->mp_scheduler != KERNEL && rmt->mp_scheduler != NONE &&
       (r = sched_stop(rmt->mp_scheduler, ep)) != OK)
-	printf("PM: lwp_teardown: sched_stop of %d failed: %d\n", ep, r);
+	printf("PM: lwp_exit_restart: sched_stop of %d failed: %d\n", ep, r);
+  rmt->mp_scheduler = NONE;
+  if ((r = vm_willexit(ep)) != OK)
+	panic("lwp_exit_restart: vm_willexit failed: %d", r);
   if ((r = sys_clear(ep)) != OK)
-	panic("lwp_teardown: sys_clear failed: %d", r);
+	panic("lwp_exit_restart: sys_clear failed: %d", r);
   if ((r = vm_exit(ep)) != OK)
-	panic("lwp_teardown: vm_exit failed: %d", r);
+	panic("lwp_exit_restart: vm_exit failed: %d", r);
 
   rmt->mp_flags = IN_USE | LWP | LWP_ZOMBIE | (rmt->mp_flags & DETACHED_LWP);
-  rmt->mp_scheduler = NONE;
+  lwp_ended(rmt);
 }
 
 /*===========================================================================*
@@ -186,21 +255,181 @@ static void lwp_free(struct mproc *rmt)
 }
 
 /*===========================================================================*
- *				lwp_destroy_all				     *
+ *				lwp_drain_step				     *
  *===========================================================================*/
-void lwp_destroy_all(struct mproc *rml)
+static int lwp_drain_step(struct mproc *rml)
 {
-/* End every thread of the process 'rml' (exit, exec), ended ones included. */
-  struct mproc *rmt;
-  int leader = (int) (rml - mproc);
+/* Make progress on draining process 'rml' (see lwp_drain()): end its other
+ * threads, free the ended ones, interrupt the first thread for an exec from
+ * another one.  TRUE when nothing is left to wait for.
+ */
+  struct mproc *rmt, *next, *caller = NULL;
+  int leader = (int) (rml - mproc), busy = 0, slot;
+  message m;
+
+  if (rml->mp_lwp_caller != NONE &&
+      pm_isokendpt(rml->mp_lwp_caller, &slot) == OK)
+	caller = &mproc[slot];
+
+  for (rmt = lwp_next(NULL, leader); rmt != NULL; rmt = next) {
+	next = lwp_next(rmt, leader);
+	if (rmt == caller)
+		continue;
+	if (rmt->mp_flags & LWP_ZOMBIE) {
+		lwp_free(rmt);
+		continue;
+	}
+	lwp_end(rmt);
+	busy++;
+  }
+
+  /* The first thread may be busy in VFS: exit and exec need it idle. */
+  if (rml->mp_flags & (VFS_CALL | EVENT_CALL))
+	return(FALSE);
+  if (!(rml->mp_flags & DRAIN_EXEC))
+	rml->mp_flags |= EXITING;	/* takes no signals, sends no calls */
+
+  /* exec from another thread runs on the first thread's slot: it stops,
+   * and stops sleeping in PM, VFS or elsewhere (LEADER_EXITED).
+   */
+  if (caller != NULL && caller != rml && !(rml->mp_flags & LEADER_EXITED)) {
+	if (!(rml->mp_flags & PROC_STOPPED)) {
+		if (sys_stop(rml->mp_endpoint) != OK)
+			panic("lwp_drain_step: sys_stop failed");
+		rml->mp_flags |= PROC_STOPPED;
+	}
+	if (rml->mp_flags & PARKED)
+		lwp_unpark_cancel(rml);
+	if (rml->mp_flags & (WAITING | SIGSUSPENDED | LWP_WAITING)) {
+		rml->mp_flags &= ~(WAITING | SIGSUSPENDED | LWP_WAITING);
+		lwp_leader_ended(rml);
+	} else {
+		/* Possibly blocked in VFS; restart_sigs() goes on. */
+		memset(&m, 0, sizeof(m));
+		m.m_type = VFS_PM_UNPAUSE;
+		m.VFS_PM_ENDPT = rml->mp_endpoint;
+		tell_vfs(rml, &m);
+		return(FALSE);
+	}
+  }
+
+  return(busy == 0);
+}
+
+/*===========================================================================*
+ *				lwp_drained				     *
+ *===========================================================================*/
+static void lwp_drained(struct mproc *rml)
+{
+/* Process 'rml' is drained: go on with its exit or exec. */
+  struct mproc *saved_mp;
+
+  rml->mp_flags &= ~LWP_DRAIN;
+  if (rml->mp_flags & DRAIN_EXEC) {
+	rml->mp_flags &= ~DRAIN_EXEC;
+	lwp_exec_drained(rml);
+	return;
+  }
+
+  /* exit_proc() looks at the caller for a session leader's exit. */
+  saved_mp = mp;
+  mp = rml;
+  exit_proc(rml, rml->mp_exitstatus, !!(rml->mp_flags & DRAIN_CORE));
+  mp = saved_mp;
+}
+
+/*===========================================================================*
+ *				lwp_drain				     *
+ *===========================================================================*/
+int lwp_drain(struct mproc *rml, struct mproc *caller, int exit_status,
+	int dump_core)
+{
+/* Before process 'rml' exits (caller NULL) or the thread 'caller' execs, end
+ * the other threads.  TRUE if done at once; otherwise the exit or exec goes
+ * on later (lwp_drained).  An exit overrides an exec that is draining.
+ */
+  int r;
 
   assert(!(rml->mp_flags & LWP));
-  for (rmt = lwp_next(NULL, leader); rmt != NULL; rmt = lwp_next(rmt, leader)) {
-	if (!(rmt->mp_flags & LWP_ZOMBIE))
-		lwp_teardown(rmt);
-	lwp_free(rmt);
+
+  if (caller == NULL) {
+	/* The process goes: nothing of it runs anymore, nor takes signals. */
+	rml->mp_flags &= ~(DRAIN_EXEC | DRAIN_CORE);
+	rml->mp_lwp_caller = NONE;
+	rml->mp_exitstatus = (char) exit_status;
+	if (dump_core)
+		rml->mp_flags |= DRAIN_CORE;
+	if (!(rml->mp_flags & PROC_STOPPED)) {
+		if ((r = sys_stop(rml->mp_endpoint)) != OK)
+			panic("lwp_drain: sys_stop failed: %d", r);
+		rml->mp_flags |= PROC_STOPPED;
+	}
+	if (rml->mp_flags & PARKED)
+		lwp_unpark_cancel(rml);
+	rml->mp_flags &= ~(WAITING | SIGSUSPENDED | LWP_WAITING);
+	sigfillset(&rml->mp_sigmask);	/* EXITING once idle in VFS */
+  } else {
+	rml->mp_flags |= DRAIN_EXEC;
+	rml->mp_lwp_caller = caller->mp_endpoint;
   }
-  assert(rml->mp_nlwps == 0);
+
+  rml->mp_flags |= LWP_DRAIN;
+  if (!lwp_drain_step(rml))
+	return(FALSE);
+  rml->mp_flags &= ~(LWP_DRAIN | DRAIN_EXEC | DRAIN_CORE);
+  return(TRUE);
+}
+
+/*===========================================================================*
+ *				lwp_drain_poke				     *
+ *===========================================================================*/
+void lwp_drain_poke(struct mproc *rmp)
+{
+/* VFS answered for slot 'rmp', or a thread slot was freed: an ending thread
+ * goes on ending, a drain may be done.
+ */
+  struct mproc *rml;
+
+  if ((rmp->mp_flags & (IN_USE | LWP_ENDING)) == (IN_USE | LWP_ENDING) &&
+      !(rmp->mp_flags & (VFS_CALL | EVENT_CALL))) {
+	rmp->mp_flags &= ~LWP_ENDING;
+	lwp_end(rmp);
+  }
+
+  rml = lwp_leader(rmp);
+  if ((rml->mp_flags & (IN_USE | LWP_DRAIN)) == (IN_USE | LWP_DRAIN) &&
+      lwp_drain_step(rml))
+	lwp_drained(rml);
+}
+
+/*===========================================================================*
+ *				lwp_restart_sigs			     *
+ *===========================================================================*/
+int lwp_restart_sigs(struct mproc *rmp)
+{
+/* restart_sigs() for 'rmp', idle in VFS again: an ending thread goes on
+ * ending; the first thread of a draining process, or of one whose first
+ * thread ended, stays stopped (for an exec from another thread, it has now
+ * stopped sleeping).  TRUE if handled here.
+ */
+  if (rmp->mp_flags & LWP_ENDING) {
+	lwp_drain_poke(rmp);
+	return(TRUE);
+  }
+  if ((rmp->mp_flags & (LWP | LWP_DRAIN)) == LWP_DRAIN) {
+	if (rmp->mp_flags & UNPAUSED) {
+		rmp->mp_flags &= ~UNPAUSED;
+		if (rmp->mp_flags & DRAIN_EXEC)
+			lwp_leader_ended(rmp);
+	}
+	lwp_drain_poke(rmp);
+	return(TRUE);
+  }
+  if ((rmp->mp_flags & (LWP | LEADER_EXITED)) == LEADER_EXITED) {
+	rmp->mp_flags &= ~UNPAUSED;
+	return(TRUE);
+  }
+  return(FALSE);
 }
 
 /*===========================================================================*
@@ -218,6 +447,12 @@ static void lwp_ended(struct mproc *rmt)
 
   rml = &mproc[leader];
 
+  if (rml->mp_flags & LWP_DRAIN) {
+	lwp_free(rmt);
+	lwp_drain_poke(rml);
+	return;
+  }
+
   if (rmt->mp_flags & DETACHED_LWP) {
 	lwp_free(rmt);
   } else {
@@ -229,7 +464,7 @@ static void lwp_ended(struct mproc *rmt)
 	else {
 		for (rmw = lwp_next(NULL, leader); rmw != NULL;
 		    rmw = lwp_next(rmw, leader))
-			if ((rmw->mp_flags & LWP_WAITING) &&
+			if ((rmw->mp_flags & LWP_WAITING) && lwp_live(rmw) &&
 			    (rmw->mp_wlid == lid || rmw->mp_wlid == 0))
 				break;
 	}
@@ -240,7 +475,8 @@ static void lwp_ended(struct mproc *rmt)
 	}
   }
 
-  if ((rml->mp_flags & LEADER_EXITED) && lwp_nlive(leader) == 0)
+  if ((rml->mp_flags & (LEADER_EXITED | EXITING)) == LEADER_EXITED &&
+      lwp_nlive(leader) == 0)
 	exit_proc(rml, 0, FALSE /*dump_core*/);
 }
 
@@ -257,6 +493,7 @@ int do_lwp_create(void)
   static ucontext_t uc;
   struct mproc *rml, *rmt;
   endpoint_t ep;
+  message m;
   int leader, slot, n, i, r, flags;
 
   leader = lwp_leader_of(mp);
@@ -315,6 +552,8 @@ int do_lwp_create(void)
   rmt->mp_child_utime = 0;
   rmt->mp_child_stime = 0;
   rmt->mp_wlid = 0;
+  rmt->mp_lwp_caller = NONE;
+  rmt->mp_forker = NONE;
   if (uc.uc_flags & _UC_SIGMASK)
 	rmt->mp_sigmask = uc.uc_sigmask;
   else
@@ -333,17 +572,51 @@ int do_lwp_create(void)
   rmt->mp_started = getticks();
   rml->mp_nlwps++;
 
-  /* The thread runs once it is scheduled. */
-  if (rml->mp_scheduler != KERNEL && rml->mp_scheduler != NONE) {
-	if ((r = sched_start_user(rml->mp_scheduler, rmt)) != OK) {
-		rmt->mp_scheduler = NONE;
-		lwp_teardown(rmt);
-		lwp_free(rmt);
-		return(r);
-	}
-  }
+  /* The thread is scheduled once VFS knows it (lwp_vfs_created). */
+  memset(&m, 0, sizeof(m));
+  m.m_type = VFS_PM_LWP_CREATE;
+  m.VFS_PM_ENDPT = ep;
+  m.VFS_PM_PENDPT = who_e;
+  tell_vfs(rmt, &m);
 
   return(ep);
+}
+
+/*===========================================================================*
+ *				lwp_vfs_created				     *
+ *===========================================================================*/
+void lwp_vfs_created(struct mproc *rmt)
+{
+/* VFS knows the new thread 'rmt': let it run. */
+  int r;
+
+  if (rmt->mp_flags & LWP_ENDING)
+	return;				/* the process is ending it */
+  if (rmt->mp_scheduler != KERNEL && rmt->mp_scheduler != NONE &&
+      (r = sched_start_user(rmt->mp_scheduler, rmt)) != OK) {
+	printf("PM: cannot schedule thread %d: %d\n", rmt->mp_endpoint, r);
+	rmt->mp_scheduler = NONE;
+	lwp_end(rmt);
+  }
+}
+
+/*===========================================================================*
+ *				lwp_leader_ended			     *
+ *===========================================================================*/
+static void lwp_leader_ended(struct mproc *rml)
+{
+/* The first thread of a process no longer runs and takes no signals (they
+ * go to the other threads); its slot holds the process.
+ */
+  if (!(rml->mp_flags & PROC_STOPPED)) {
+	if (sys_stop(rml->mp_endpoint) != OK)
+		panic("lwp_leader_ended: sys_stop failed");
+	rml->mp_flags |= PROC_STOPPED;
+  }
+  rml->mp_flags |= LEADER_EXITED;
+  sigfillset(&rml->mp_sigmask);
+  sigdelset(&rml->mp_sigmask, SIGKILL);
+  sigdelset(&rml->mp_sigmask, SIGSTOP);
 }
 
 /*===========================================================================*
@@ -365,15 +638,7 @@ int do_lwp_exit(void)
 	/* The process lives on in its other threads.  Its first thread no
 	 * longer runs and takes no signals: they go to the others.
 	 */
-	if (!(mp->mp_flags & PROC_STOPPED)) {
-		if (sys_stop(mp->mp_endpoint) != OK)
-			panic("do_lwp_exit: sys_stop failed");
-		mp->mp_flags |= PROC_STOPPED;
-	}
-	mp->mp_flags |= LEADER_EXITED;
-	sigfillset(&mp->mp_sigmask);
-	sigdelset(&mp->mp_sigmask, SIGKILL);
-	sigdelset(&mp->mp_sigmask, SIGSTOP);
+	lwp_leader_ended(mp);
 	for (rmt = lwp_next(NULL, who_p); rmt != NULL;
 	    rmt = lwp_next(rmt, who_p))
 		if (lwp_live(rmt))
@@ -381,9 +646,7 @@ int do_lwp_exit(void)
 	return(SUSPEND);
   }
 
-  rmt = mp;
-  lwp_teardown(rmt);
-  lwp_ended(rmt);
+  lwp_end(mp);
   return(SUSPEND);		/* nobody to reply to */
 }
 
@@ -770,6 +1033,25 @@ void lwp_sync_sigstate(struct mproc *rmp)
 }
 
 /*===========================================================================*
+ *				lwp_set_nice				     *
+ *===========================================================================*/
+void lwp_set_nice(struct mproc *rml, int nice)
+{
+/* setpriority(2) changed the process 'rml': its threads follow. */
+  struct mproc *rmt;
+  int leader = (int) (rml - mproc);
+
+  if (rml->mp_flags & LWP)
+	return;
+  for (rmt = lwp_next(NULL, leader); rmt != NULL; rmt = lwp_next(rmt, leader)) {
+	if (!lwp_live(rmt))
+		continue;
+	if (sched_nice(rmt, nice) == OK)
+		rmt->mp_nice = nice;
+  }
+}
+
+/*===========================================================================*
  *				lwp_pick				     *
  *===========================================================================*/
 struct mproc *lwp_pick(struct mproc *rml, int signo)
@@ -836,7 +1118,9 @@ static int lwp_as_process(int call_nr)
   saved = rml->mp_reply;
   mp = rml;
   who_p = rmt->mp_leader;
+  lwp_caller = rmt;
   r = (*call_vec[call_nr - PM_BASE])();
+  lwp_caller = NULL;
   if ((rmt->mp_flags & (IN_USE | LWP_ZOMBIE)) == IN_USE)
 	rmt->mp_reply = rml->mp_reply;
   rml->mp_reply = saved;
@@ -865,7 +1149,12 @@ int lwp_call(int call_nr)
   case PM_SIGPROCMASK: case PM_SIGSUSPEND: case PM_SIGRETURN:
   case PM_SIGACTION:		/* shared actions; lwp_sync_sigstate() */
   case PM_WAIT4:
+  case PM_EXEC:			/* runs on the first thread's slot */
 	return (*call_vec[call_nr - PM_BASE])();
+
+  case PM_FORK:
+	/* The process forks; the child continues this thread. */
+	return fork_proc(rml, mp);
 
   case PM_SIGPENDING:
 	/* The thread's pending signals and the process's. */
@@ -890,10 +1179,17 @@ int lwp_call(int call_nr)
   case PM_CLOCK_SETTIME: case PM_STIME:
   case PM_GETRUSAGE: case PM_SYSUNAME: case PM_RLIMIT:
   case PM_GETEPINFO: case PM_GETPROCNR: case PM_GETSYSINFO:
+  /* These tell VFS too, for the calling thread's slot (do_set). */
+  case PM_SETUID: case PM_SETEUID: case PM_SETGID: case PM_SETEGID:
+  case PM_SETGROUPS: case PM_SETSID:
+  /* For system processes, which have no threads: they fail as usual. */
+  case PM_REBOOT: case PM_SVRCTL: case PM_SPROF: case PM_PROCEVENTMASK:
+  case PM_SRV_FORK: case PM_SRV_KILL: case PM_EXEC_NEW:
+  case PM_EXEC_RESTART:
 	return lwp_as_process(call_nr);
 
   default:
-	/* fork, exec, set*id, setsid, ptrace, ...: 13.3 (VFS). */
+	/* ptrace of threads: not yet. */
 	return(ENOSYS);
   }
 }

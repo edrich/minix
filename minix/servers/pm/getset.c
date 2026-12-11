@@ -215,7 +215,13 @@ do_set(void)
 		return(EINVAL);
   }
 
-  /* Send the request to VFS */
+  /* Send the request to VFS, for the calling thread's slot if a thread of
+   * the process made the call (Phase 13): VFS changes the process.
+   */
+  if (lwp_caller != NULL) {
+	rmp = lwp_caller;
+	m.VFS_PM_ENDPT = rmp->mp_endpoint;
+  }
   tell_vfs(rmp, &m);
 
   /* Do not reply until VFS has processed the request */

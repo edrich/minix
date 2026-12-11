@@ -91,6 +91,17 @@ wait_flag(volatile int *flag)
 	return 1;
 }
 
+/* Spin until *count reaches n; give up after a few seconds. */
+static int
+wait_count(volatile int *count, int n)
+{
+	time_t t0 = time(NULL);
+
+	while (*count != n)
+		if (time(NULL) - t0 > 10) return 0;
+	return 1;
+}
+
 /* Counts while checking its TLS base and its id, until told to stop. */
 static void
 counter(void *arg)
@@ -156,9 +167,8 @@ caller(void *arg)
 	int i = (int)(intptr_t)arg;
 
 	result[i] = getpid();
-	errno = 0;
-	if (setsid() != -1 || errno != ENOSYS)
-		err[i] = 1;		/* a VFS matter: not from a thread yet */
+	if (access("/", F_OK) != 0)
+		err[i] = 1;		/* VFS knows threads since 13.3 */
 	done[i] = 1;
 	_lwp_exit();
 }
@@ -166,9 +176,7 @@ caller(void *arg)
 static void
 test108b(void)
 {
-/* PM calls from a thread: getpid() is the process's; calls PM forwards to
- * VFS get ENOSYS (13.3).
- */
+/* Calls from a thread: getpid() is the process's; VFS calls work. */
 	subtest = 2;
 
 	done[3] = err[3] = 0;
@@ -220,8 +228,11 @@ test108c(void)
 		    errno == EAGAIN)
 			;
 		if (r == -1) { e(1); break; }
-		while (done[i] != n / 4 + 1)
-			;
+		if (!wait_count(&done[i], n / 4 + 1)) {
+			printf("thread %d: done[%d] = %d\n", n, i, done[i]);
+			e(6);
+			break;
+		}
 	}
 
 	/* A bad context pointer, bad flags. */

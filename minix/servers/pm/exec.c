@@ -34,31 +34,101 @@
 /*===========================================================================*
  *				do_exec					     *
  *===========================================================================*/
-int
-do_exec(void)
+static void
+exec_start(struct mproc *rmp, message *m_ptr, int type)
 {
 	message m;
 
-	/* The new program starts with one thread (Phase 13; until 13.2 the
-	 * others end even if the exec then fails).
-	 */
-	if (mp->mp_nlwps > 0)
-		lwp_destroy_all(mp);
-
-	/* Forward call to VFS */
+	/* Forward call to VFS: to exec, or only to check (VFS_PM_EXEC_CHECK) */
 	memset(&m, 0, sizeof(m));
-	m.m_type = VFS_PM_EXEC;
-	m.VFS_PM_ENDPT = mp->mp_endpoint;
-	m.VFS_PM_PATH = (void *)m_in.m_lc_pm_exec.name;
-	m.VFS_PM_PATH_LEN = m_in.m_lc_pm_exec.namelen;
-	m.VFS_PM_FRAME = (void *)m_in.m_lc_pm_exec.frame;
-	m.VFS_PM_FRAME_LEN = m_in.m_lc_pm_exec.framelen;
-	m.VFS_PM_PS_STR = m_in.m_lc_pm_exec.ps_str;
+	m.m_type = type;
+	m.VFS_PM_ENDPT = rmp->mp_endpoint;
+	m.VFS_PM_PATH = (void *)m_ptr->m_lc_pm_exec.name;
+	m.VFS_PM_PATH_LEN = m_ptr->m_lc_pm_exec.namelen;
+	m.VFS_PM_FRAME = (void *)m_ptr->m_lc_pm_exec.frame;
+	m.VFS_PM_FRAME_LEN = m_ptr->m_lc_pm_exec.framelen;
+	m.VFS_PM_PS_STR = m_ptr->m_lc_pm_exec.ps_str;
 
-	tell_vfs(mp, &m);
+	tell_vfs(rmp, &m);
+}
+
+int
+do_exec(void)
+{
+	struct mproc *rml = lwp_leader(mp);
+
+	/* The new program starts with one thread (Phase 13): the others end
+	 * first.  VFS checks first whether the exec can succeed: a failed
+	 * exec leaves the process as it was, threads and all (it only ends
+	 * them if it then fails for want of resources).  An exec from a
+	 * thread other than the first runs on the first thread's slot, which
+	 * holds the process.  The caller takes no signals meanwhile.
+	 */
+	if (rml->mp_nlwps > 0 || rml != mp) {
+		if (rml->mp_flags & (LWP_DRAIN | EXITING))
+			return SUSPEND;	/* the process is ending this thread */
+		mp->mp_lwp_msg = m_in;
+		mp->mp_sigmask2 = mp->mp_sigmask;
+		sigfillset(&mp->mp_sigmask);
+		exec_start(mp, &m_in, VFS_PM_EXEC_CHECK);
+		return SUSPEND;
+	}
+
+	exec_start(mp, &m_in, VFS_PM_EXEC);
 
 	/* Do not reply */
 	return SUSPEND;
+}
+
+/*===========================================================================*
+ *				lwp_exec_checked			     *
+ *===========================================================================*/
+void
+lwp_exec_checked(struct mproc *rmp, int result)
+{
+/* VFS checked the exec of thread 'rmp' (do_exec).  If it can succeed, end
+ * the process's other threads, then exec.
+ */
+	struct mproc *rml = lwp_leader(rmp);
+
+	/* The process is ending this thread (exit, or an exec from another
+	 * thread): it gets no reply.
+	 */
+	if ((rmp->mp_flags & (LWP_ENDING | EXITING)) ||
+	    (rml->mp_flags & (LWP_DRAIN | EXITING)))
+		return;
+
+	if (result != OK) {
+		rmp->mp_sigmask = rmp->mp_sigmask2;
+		reply(rmp - mproc, result);
+		check_pending(rmp);
+		return;
+	}
+
+	if (lwp_drain(rml, rmp, 0, FALSE))
+		lwp_exec_drained(rml);
+}
+
+/*===========================================================================*
+ *				lwp_exec_drained			     *
+ *===========================================================================*/
+void
+lwp_exec_drained(struct mproc *rml)
+{
+/* The other threads of process 'rml' have ended for an exec: run it on the
+ * process's slot.  See exec_restart() for the calling thread.
+ */
+	struct mproc *caller;
+	int slot;
+
+	if (pm_isokendpt(rml->mp_lwp_caller, &slot) != OK)
+		panic("lwp_exec_drained: no caller");
+	caller = &mproc[slot];
+	if (caller == rml) {
+		rml->mp_sigmask = rml->mp_sigmask2;
+		rml->mp_lwp_caller = NONE;
+	}
+	exec_start(rml, &caller->mp_lwp_msg, VFS_PM_EXEC);
 }
 
 
@@ -162,7 +232,14 @@ int do_execrestart(void)
 void exec_restart(struct mproc *rmp, int result, vir_bytes pc, vir_bytes sp,
        vir_bytes ps_str)
 {
-	int r, sn;
+	int r, sn, slot;
+	struct mproc *caller = NULL;
+
+	/* An exec from another thread (lwp_exec_drained) runs on this slot. */
+	if (rmp->mp_lwp_caller != NONE &&
+	    pm_isokendpt(rmp->mp_lwp_caller, &slot) == OK && slot != rmp - mproc)
+		caller = &mproc[slot];
+	rmp->mp_lwp_caller = NONE;
 
 	if (result != OK)
 	{
@@ -172,11 +249,29 @@ void exec_restart(struct mproc *rmp, int result, vir_bytes pc, vir_bytes sp,
 			sys_kill(rmp->mp_endpoint, SIGKILL);
 			return;
 		}
+		if (caller != NULL) {
+			/* The calling thread goes on; the first thread stays
+			 * ended (LEADER_EXITED), as do the others.
+			 */
+			caller->mp_sigmask = caller->mp_sigmask2;
+			reply(caller-mproc, result);
+			check_pending(caller);
+			return;
+		}
 		reply(rmp-mproc, result);
 		return;
 	}
 
 	rmp->mp_flags &= ~PARTIAL_EXEC;
+
+	if (caller != NULL) {
+		/* The process runs the new program on its own slot, with the
+		 * calling thread's signal mask; the calling thread ends.
+		 */
+		rmp->mp_sigmask = caller->mp_sigmask2;
+		rmp->mp_flags &= ~(LEADER_EXITED | UNPAUSED);
+		lwp_end_detached(caller);
+	}
 
 	/* Fix 'mproc' fields, tell kernel that exec is done, reset caught
 	 * sigs.
@@ -202,5 +297,13 @@ void exec_restart(struct mproc *rmp, int result, vir_bytes pc, vir_bytes sp,
 	/* Call kernel to exec with SP and PC set by VFS. */
 	r = sys_exec(rmp->mp_endpoint, sp, (vir_bytes)rmp->mp_name, pc, ps_str);
 	if (r != OK) panic("sys_exec failed: %d", r);
+
+	/* The first thread was stopped for an exec from another thread. */
+	if (caller != NULL && (rmp->mp_flags & PROC_STOPPED) &&
+	    !(rmp->mp_flags & TRACE_STOPPED)) {
+		if ((r = sys_resume(rmp->mp_endpoint)) != OK)
+			panic("exec_restart: sys_resume failed: %d", r);
+		rmp->mp_flags &= ~PROC_STOPPED;
+	}
 }
 

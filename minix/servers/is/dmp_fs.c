@@ -11,6 +11,7 @@
 #include "inc.h"
 #include "mfs/const.h"
 #include "vfs/const.h"
+#define FPROC_RAW		/* fp_grp points into VFS */
 #include "vfs/fproc.h"
 #include "vfs/dmap.h"
 #include <minix/dmap.h>
@@ -37,16 +38,17 @@ fproc_dmp(void)
   printf("-nr- -pid- -tty- -umask- --uid-- --gid-- -ldr-fds-sus-rev-proc-\n");
   for (i=prev_i; i<NR_PROCS; i++) {
   	fp = &fproc[i];
-  	if (fp->fp_pid <= 0) continue;
+  	if (fp->fp_p.fpp_pid <= 0) continue;	/* free, or a thread */
   	if (++n > 22) break;
 	for (j = nfds = 0; j < OPEN_MAX; j++)
-		if (fp->fp_filp[j] != NULL) nfds++;
+		if (fp->fp_p.fpp_filp[j] != NULL) nfds++;
 	printf("%3d  %4d  %2d/%d  0x%05x %2d (%2d) %2d (%2d) %3d %3d %3d %3d ",
-		i, fp->fp_pid,
-		major(fp->fp_tty), minor(fp->fp_tty),
-		fp->fp_umask,
-		fp->fp_realuid, fp->fp_effuid, fp->fp_realgid, fp->fp_effgid,
-		!!(fp->fp_flags & FP_SESLDR), nfds,
+		i, fp->fp_p.fpp_pid,
+		major(fp->fp_p.fpp_tty), minor(fp->fp_p.fpp_tty),
+		fp->fp_p.fpp_umask,
+		fp->fp_p.fpp_realuid, fp->fp_p.fpp_effuid,
+		fp->fp_p.fpp_realgid, fp->fp_p.fpp_effgid,
+		!!fp->fp_p.fpp_sesldr, nfds,
 		fp->fp_blocked_on, !!(fp->fp_flags & FP_REVIVED)
 	);
 	if (fp->fp_blocked_on == FP_BLOCKED_ON_CDEV)

@@ -252,6 +252,7 @@ int worker_available(void)
 static void *worker_main(void *arg)
 {
 /* Worker thread main loop */
+  struct fproc *grp;
 
   self = (struct worker_thread *) arg;
   ASSERTW(self);
@@ -261,8 +262,16 @@ static void *worker_main(void *arg)
 	fp = self->w_fp;
 	assert(fp->fp_worker == self);
 
-	/* Lock the process. */
+	/* Lock the process.  Work for a thread also locks its process's slot,
+	 * which holds the shared file descriptor table etc.: calls of one
+	 * process run one at a time (but those suspended, as on a pipe, hold
+	 * no lock).  The thread's slot may leave its process during the work
+	 * (exit), so remember which slot to unlock.
+	 */
 	lock_proc(fp);
+	grp = fp_is_lwp(fp) ? fp->fp_grp : NULL;
+	if (grp != NULL)
+		lock_proc(grp);
 
 	/* The following two blocks could be run in a loop until both the
 	 * conditions are no longer met, but it is currently impossible that
@@ -291,6 +300,8 @@ static void *worker_main(void *arg)
 	/* Perform cleanup actions. */
 	thread_cleanup();
 
+	if (grp != NULL)
+		unlock_proc(grp);
 	unlock_proc(fp);
 
 	fp->fp_worker = NULL;

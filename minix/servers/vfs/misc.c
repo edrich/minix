@@ -646,10 +646,7 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
  * The parent and child parameters tell who forked off whom. The file
  * system uses the same slot numbers as the kernel.  Only PM makes this call.
  */
-  struct fproc *cp;
-#if !defined(NDEBUG)
-  struct fproc *pp;
-#endif /* !defined(NDEBUG) */
+  struct fproc *cp, *pp;
   int i, parentno, childno;
   mutex_t c_fp_lock;
 
@@ -668,16 +665,19 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
 
   /* Copy the parent's fproc struct to the child. */
   /* However, the mutex variables belong to a slot and must stay the same. */
-  c_fp_lock = fproc[childno].fp_lock;
-  fproc[childno] = fproc[parentno];
-  fproc[childno].fp_lock = c_fp_lock;
+  pp = &fproc[parentno];
+  cp = &fproc[childno];
+  c_fp_lock = cp->fp_lock;
+  *cp = *pp;
+  cp->fp_lock = c_fp_lock;
+
+  /* The parent may be a thread: the child is a process of its own, with a
+   * copy of the parent process's part.
+   */
+  cp->fp_grp = cp;
+  cp->fp_p = pp->fp_grp->fp_p;
 
   /* Increase the counters in the 'filp' table. */
-  cp = &fproc[childno];
-#if !defined(NDEBUG)
-  pp = &fproc[parentno];
-#endif /* !defined(NDEBUG) */
-
   for (i = 0; i < OPEN_MAX; i++)
 	if (cp->fp_filp[i] != NULL) cp->fp_filp[i]->filp_count++;
 
@@ -692,10 +692,38 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
 
   /* A child is not a process leader, not being revived, etc. */
   cp->fp_flags = FP_NOFLAGS;
+  cp->fp_sesldr = FALSE;
 
   /* Record the fact that both root and working dir have another user. */
   if (cp->fp_rd) dup_vnode(cp->fp_rd);
   if (cp->fp_wd) dup_vnode(cp->fp_wd);
+}
+
+/*===========================================================================*
+ *				pm_lwp_create				     *
+ *===========================================================================*/
+void pm_lwp_create(endpoint_t creator, endpoint_t proc_e)
+{
+/* A new thread 'proc_e' of the process of 'creator' (which may be a thread
+ * itself): it shares the process's part of fproc.
+ */
+  struct fproc *rfp;
+  int cslot, slot;
+
+  okendpt(creator, &cslot);
+  slot = _ENDPOINT_P(proc_e);
+  if (slot < 0 || slot >= NR_PROCS)
+	panic("VFS: bogus thread endpoint: %d", proc_e);
+  rfp = &fproc[slot];
+  if (rfp->fp_endpoint != NONE || rfp->fp_p.fpp_pid != PID_FREE ||
+      fp_is_lwp(rfp))
+	panic("VFS: thread on top of in-use slot: %d", slot);
+  assert(rfp->fp_worker == NULL);
+
+  rfp->fp_grp = fproc[cslot].fp_grp;
+  rfp->fp_endpoint = proc_e;
+  rfp->fp_flags = FP_NOFLAGS;
+  rfp->fp_blocked_on = FP_BLOCKED_ON_NONE;
 }
 
 /*===========================================================================*
@@ -714,6 +742,16 @@ static void free_proc(int flags)
 
   if (fp_is_blocked(fp))
 	unpause();
+
+  /* A thread's slot holds no files: they belong to its process. */
+  if (fp_is_lwp(fp)) {
+	if (flags & FP_EXITING) {
+		fp->fp_grp = fp;	/* fp_p of the slot is free already */
+		fp->fp_endpoint = NONE;
+		fp->fp_flags = FP_NOFLAGS;
+	}
+	return;
+  }
 
   /* Loop on file descriptors, closing any that are open. */
   for (i = 0; i < OPEN_MAX; i++) {
@@ -745,10 +783,10 @@ static void free_proc(int flags)
   /* If a session leader exits and it has a controlling tty, then revoke
    * access to its controlling tty from all other processes using it.
    */
-  if ((fp->fp_flags & FP_SESLDR) && fp->fp_tty != 0) {
+  if (fp->fp_sesldr && fp->fp_tty != 0) {
       dev = fp->fp_tty;
       for (rfp = &fproc[0]; rfp < &fproc[NR_PROCS]; rfp++) {
-	  if(rfp->fp_pid == PID_FREE) continue;
+	  if(rfp->fp_pid == PID_FREE || fp_is_lwp(rfp)) continue;
           if (rfp->fp_tty == dev) rfp->fp_tty = 0;
 
           for (i = 0; i < OPEN_MAX; i++) {
@@ -766,9 +804,20 @@ static void free_proc(int flags)
       }
   }
 
+  /* PM ends the threads of a process before the process itself. */
+  for (rfp = &fproc[0]; rfp < &fproc[NR_PROCS]; rfp++) {
+	if (rfp != fp && rfp->fp_grp == fp) {
+		printf("VFS: thread %d outlives process %d\n",
+			rfp->fp_endpoint, fp->fp_endpoint);
+		rfp->fp_grp = rfp;
+		rfp->fp_endpoint = NONE;
+	}
+  }
+
   /* Exit done. Mark slot as free. */
   fp->fp_endpoint = NONE;
   fp->fp_pid = PID_FREE;
+  fp->fp_sesldr = FALSE;
   fp->fp_flags = FP_NOFLAGS;
 }
 
@@ -852,7 +901,7 @@ void pm_setsid(endpoint_t proc_e)
   /* Make the process a session leader with no controlling tty. */
   okendpt(proc_e, &slot);
   rfp = &fproc[slot];
-  rfp->fp_flags |= FP_SESLDR;
+  rfp->fp_sesldr = TRUE;
   rfp->fp_tty = 0;
 }
 

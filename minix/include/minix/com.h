@@ -532,6 +532,8 @@
 #define VFS_PM_UNPAUSE	(VFS_PM_RQ_BASE + 9)	/* Interrupt process call */
 #define VFS_PM_REBOOT	(VFS_PM_RQ_BASE + 10)	/* System reboot */
 #define VFS_PM_SETGROUPS	(VFS_PM_RQ_BASE + 11)	/* Set groups */
+#define VFS_PM_LWP_CREATE	(VFS_PM_RQ_BASE + 12)	/* New thread */
+#define VFS_PM_EXEC_CHECK	(VFS_PM_RQ_BASE + 13)	/* Could exec succeed? */
 
 /* Replies from VFS to PM */
 #define VFS_PM_SETUID_REPLY	(VFS_PM_RS_BASE + 1)
@@ -545,6 +547,8 @@
 #define VFS_PM_UNPAUSE_REPLY	(VFS_PM_RS_BASE + 9)
 #define VFS_PM_REBOOT_REPLY	(VFS_PM_RS_BASE + 10)
 #define VFS_PM_SETGROUPS_REPLY	(VFS_PM_RS_BASE + 11)
+#define VFS_PM_LWP_CREATE_REPLY	(VFS_PM_RS_BASE + 12)
+#define VFS_PM_EXEC_CHECK_REPLY	(VFS_PM_RS_BASE + 13)
 
 /* Standard parameters for all requests and replies, except PM_REBOOT */
 #  define VFS_PM_ENDPT		m7_i1	/* process endpoint */
