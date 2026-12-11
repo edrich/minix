@@ -92,6 +92,13 @@ void init_dataseg(int index, const int privilege)
 	init_param_dataseg(&gdt[index], 0, 0xFFFFFFFF, privilege);
 }
 
+/* Set the base of the user TLS descriptor (Phase 13 threads). */
+void set_user_tls_desc(reg_t base)
+{
+	init_param_dataseg(&gdt[USER_TLS_INDEX], (phys_bytes) base,
+	    0xFFFFFFFF, USER_PRIVILEGE);
+}
+
 /*===========================================================================*
  *				init_codeseg				     *
  *===========================================================================*/
@@ -345,6 +352,7 @@ void prot_init(void)
   init_dataseg(KERN_DS_INDEX, INTR_PRIVILEGE);
   init_codeseg(USER_CS_INDEX, USER_PRIVILEGE);
   init_dataseg(USER_DS_INDEX, USER_PRIVILEGE);
+  init_dataseg(USER_TLS_INDEX, USER_PRIVILEGE);	/* base: arch_set_tlsbase */
 
   /* Currently the multiboot segments are loaded; which is fine, but
    * let's replace them with the ones from our own GDT so we test

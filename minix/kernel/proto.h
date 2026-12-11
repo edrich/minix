@@ -72,6 +72,10 @@ void switch_to_user(void);
 void arch_proc_reset(struct proc *rp);
 void arch_proc_setcontext(struct proc *rp, struct stackframe_s *state,
 	int user, int restorestyle);
+struct __ucontext;
+int arch_lwp_checkcontext(const struct __ucontext *uc);
+void arch_lwp_setcontext(struct proc *rp, const struct __ucontext *uc);
+void arch_set_tlsbase(struct proc *rp);
 struct proc * arch_finish_switch_to_user(void);
 struct proc *endpoint_lookup(endpoint_t ep);
 #if DEBUG_ENABLE_IPC_WARNINGS

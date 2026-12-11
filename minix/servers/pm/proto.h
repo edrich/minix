@@ -34,6 +34,14 @@ int wait_test(struct mproc *rmp, struct mproc *child);
 int do_get(void);
 int do_set(void);
 
+/* lwp.c */
+int do_lwp_create(void);
+int do_lwp_exit(void);
+int do_lwp_self(void);
+int lwp_call(int call_nr);
+int lwp_ksig(struct mproc *rmt, int signo);
+void lwp_destroy_all(struct mproc *rml);
+
 /* main.c */
 int main(void);
 void reply(int proc_nr, int result);
@@ -67,6 +75,7 @@ int do_srv_kill(void);
 int process_ksig(endpoint_t proc_nr_e, int signo);
 int check_sig(pid_t proc_id, int signo, int ksig);
 void sig_proc(struct mproc *rmp, int signo, int trace, int ksig);
+void sig_proc_exit(struct mproc *rmp, int signo);
 int do_sigaction(void);
 int do_sigpending(void);
 int do_sigprocmask(void);

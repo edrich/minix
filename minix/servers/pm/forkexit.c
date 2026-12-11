@@ -29,7 +29,6 @@
 #include <signal.h>
 #include "mproc.h"
 
-#define LAST_FEW            2	/* last few slots reserved for superuser */
 
 static void zombify(struct mproc *rmp);
 static void check_parent(struct mproc *child, int try_cleanup);
@@ -85,6 +84,7 @@ do_fork(void)
   /* Set up the child and its memory map; copy its 'mproc' slot from parent. */
   procs_in_use++;
   *rmc = *rmp;			/* copy parent's process slot to child's */
+  rmc->mp_nlwps = 0;		/* the child has one thread */
   rmc->mp_sigact = mpsigact[next_child];	/* restore mp_sigact ptr */
   memcpy(rmc->mp_sigact, rmp->mp_sigact, sizeof(mpsigact[next_child]));
   rmc->mp_parent = who_p;			/* record child's parent */
@@ -191,6 +191,7 @@ do_srv_fork(void)
   /* Set up the child and its memory map; copy its 'mproc' slot from parent. */
   procs_in_use++;
   *rmc = *rmp;			/* copy parent's process slot to child's */
+  rmc->mp_nlwps = 0;		/* the child has one thread */
   rmc->mp_sigact = mpsigact[next_child];	/* restore mp_sigact ptr */
   memcpy(rmc->mp_sigact, rmp->mp_sigact, sizeof(mpsigact[next_child]));
   rmc->mp_parent = who_p;			/* record child's parent */
@@ -306,6 +307,10 @@ exit_proc(
   proc_nr = (int) (rmp - mproc);	/* get process slot number */
   proc_nr_e = rmp->mp_endpoint;
 
+  /* The process's other threads end first (Phase 13). */
+  if (rmp->mp_nlwps > 0)
+	lwp_destroy_all(rmp);
+
   /* Remember a session leader's process group. */
   procgrp = (rmp->mp_pid == mp->mp_procgrp) ? mp->mp_procgrp : 0;
 
@@ -398,7 +403,7 @@ exit_proc(
 
   /* If the process has children, disinherit them.  INIT is the new parent. */
   for (rmp = &mproc[0]; rmp < &mproc[NR_PROCS]; rmp++) {
-	if (!(rmp->mp_flags & IN_USE)) continue;
+	if ((rmp->mp_flags & (IN_USE | LWP)) != IN_USE) continue;
 	if (rmp->mp_tracer == proc_nr) {
 		/* This child's tracer died. Do something sensible. */
 		tracer_died(rmp);
@@ -511,7 +516,7 @@ do_wait4(void)
    */
   children = 0;
   for (rp = &mproc[0]; rp < &mproc[NR_PROCS]; rp++) {
-	if ((rp->mp_flags & (IN_USE | TOLD_PARENT)) != IN_USE) continue;
+	if ((rp->mp_flags & (IN_USE | TOLD_PARENT | LWP)) != IN_USE) continue;
 	if (rp->mp_parent != who_p && rp->mp_tracer != who_p) continue;
 	if (rp->mp_parent != who_p && (rp->mp_flags & ZOMBIE)) continue;
 

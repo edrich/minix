@@ -1120,6 +1120,7 @@
 ./usr/libdata/debug/usr/tests/minix-posix/test105.debug minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/test106.debug minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/test107.debug minix-debug     debug
+./usr/libdata/debug/usr/tests/minix-posix/test108.debug minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/testvm.debug  minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/tvnd.debug    minix-debug     debug
 ./usr/libdata/debug/usr/tests/usr.bin/id/h_id.debug     minix-debug     debug

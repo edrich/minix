@@ -216,3 +216,21 @@ void __switch_address_space(struct proc *p, struct proc **__ptproc)
 
 	return;
 }
+
+/* Threads (Phase 13) are x86 only for now. */
+int arch_lwp_checkcontext(const struct __ucontext *uc)
+{
+	(void) uc;
+	return ENOSYS;
+}
+
+void arch_lwp_setcontext(struct proc *p, const struct __ucontext *uc)
+{
+	(void) p;
+	(void) uc;
+}
+
+void arch_set_tlsbase(struct proc *p)
+{
+	(void) p;
+}

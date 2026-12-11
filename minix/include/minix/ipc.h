@@ -452,6 +452,13 @@ typedef struct {
 _ASSERT_MSG_SIZE(mess_lc_pm_exit);
 
 typedef struct {
+	vir_bytes ctx;		/* ucontext_t the new thread starts from */
+
+	uint8_t padding[56 - sizeof(vir_bytes)];
+} mess_lc_pm_lwp_create;
+_ASSERT_MSG_SIZE(mess_lc_pm_lwp_create);
+
+typedef struct {
 	pid_t pid;
 
 	uint8_t padding[52];
@@ -1181,11 +1188,12 @@ typedef struct {
 _ASSERT_MSG_SIZE(mess_lsys_krn_sys_exec);
 
 typedef struct {
+	vir_bytes ctx;		/* PFF_LWP: mcontext_t of the new thread */
 	endpoint_t endpt;
 	endpoint_t slot;
 	uint32_t flags;
 
-	uint8_t padding[44];
+	uint8_t padding[56 - sizeof(vir_bytes) - 3 * sizeof(uint32_t)];
 } mess_lsys_krn_sys_fork;
 _ASSERT_MSG_SIZE(mess_lsys_krn_sys_fork);
 
@@ -2468,6 +2476,7 @@ typedef struct noxfer_message {
 		mess_lc_mib_sysctl	m_lc_mib_sysctl;
 		mess_lc_pm_exec		m_lc_pm_exec;
 		mess_lc_pm_exit		m_lc_pm_exit;
+		mess_lc_pm_lwp_create	m_lc_pm_lwp_create;
 		mess_lc_pm_getsid	m_lc_pm_getsid;
 		mess_lc_pm_groups	m_lc_pm_groups;
 		mess_lc_pm_itimer	m_lc_pm_itimer;

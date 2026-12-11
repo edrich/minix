@@ -49,6 +49,7 @@
 #define TSS3_S_SP0	4
 
 IMPORT(usermapped_offset)
+IMPORT(user_gs_selector)
 IMPORT(copr_not_available_handler)
 IMPORT(params_size)
 IMPORT(params_offset)
@@ -398,6 +399,8 @@ ENTRY(restore_user_context_sysenter)
 	mov	4(%esp), %ebp		/* retrieve proc ptr arg */
 	movw	$USER_DS_SELECTOR, %ax
 	movw	%ax, %ds
+	movw	user_gs_selector, %ax	/* user %gs: TLS or data segment */
+	movw	%ax, %gs
 	mov	PCREG(%ebp), %edx	/* sysexit restores EIP using EDX */
 	mov	SPREG(%ebp), %ecx	/* sysexit restores ESP using ECX */
 	mov	AXREG(%ebp), %eax	/* trap return value */
@@ -424,6 +427,8 @@ ENTRY(restore_user_context_syscall)
         push    %edi
         popf
 
+	movw	user_gs_selector, %cx	/* user %gs: TLS or data segment */
+	movw	%cx, %gs
 	mov	PCREG(%ebp), %ecx	/* sysret restores EIP using ECX */
 	mov	SPREG(%ebp), %esp	/* restore ESP directly */
 	mov	AXREG(%ebp), %eax	/* trap return value */
@@ -449,6 +454,7 @@ ENTRY(restore_user_context_int)
         movw    %si, %ds
         movw    %si, %es
         movw    %si, %fs
+	movw	user_gs_selector, %si	/* user %gs: TLS or data segment */
         movw    %si, %gs
 
 	/* Same for general-purpose registers. */

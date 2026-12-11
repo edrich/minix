@@ -543,6 +543,7 @@ void init_vm(void)
 	/* Calls from PM. */
 	CALLMAP(VM_EXIT, do_exit);
 	CALLMAP(VM_FORK, do_fork);
+	CALLMAP(VM_LWP_CREATE, do_lwp_create);
 	CALLMAP(VM_BRK, do_brk);
 	CALLMAP(VM_WILLEXIT, do_willexit);
 

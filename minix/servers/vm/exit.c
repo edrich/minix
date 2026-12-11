@@ -44,6 +44,7 @@ void free_proc(struct vmproc *vmp)
 
 void clear_proc(struct vmproc *vmp)
 {
+	vmp->vm_lwps = 0;
 	region_init(&vmp->vm_regions_avl);
 	acl_clear(vmp);
 	vmp->vm_flags = 0;		/* Clear INUSE, so slot is free. */
@@ -64,7 +65,7 @@ int do_exit(message *msg)
 
 SANITYCHECK(SCL_FUNCTIONS);
 
-	if(vm_isokendpt(msg->VME_ENDPOINT, &proc) != OK) {
+	if(vm_isokendpt_slot(msg->VME_ENDPOINT, &proc) != OK) {
 		printf("VM: bogus endpoint VM_EXIT %d\n", msg->VME_ENDPOINT);
 		return EINVAL;
 	}
@@ -73,6 +74,22 @@ SANITYCHECK(SCL_FUNCTIONS);
 	if(!(vmp->vm_flags & VMF_EXITING)) {
 		printf("VM: unannounced VM_EXIT %d\n", msg->VME_ENDPOINT);
 		return EINVAL;
+	}
+
+	if(vmp->vm_flags & VMF_LWP) {
+		/* A thread (Phase 13): the address space stays with its
+		 * process.
+		 */
+		assert(vmproc[vmp->vm_as].vm_lwps > 0);
+		vmproc[vmp->vm_as].vm_lwps--;
+		clear_proc(vmp);
+		return OK;
+	}
+	if(vmp->vm_lwps > 0) {
+		/* PM ends a process's threads before the process. */
+		printf("VM: VM_EXIT of %d with %d threads left\n",
+			msg->VME_ENDPOINT, vmp->vm_lwps);
+		return EBUSY;
 	}
 	if(vmp->vm_flags & VMF_VM_INSTANCE) {
 	    vmp->vm_flags &= ~VMF_VM_INSTANCE;
@@ -102,7 +119,7 @@ int do_willexit(message *msg)
 	int proc;
 	struct vmproc *vmp;
 
-	if(vm_isokendpt(msg->VMWE_ENDPOINT, &proc) != OK) {
+	if(vm_isokendpt_slot(msg->VMWE_ENDPOINT, &proc) != OK) {
 		printf("VM: bogus endpoint VM_EXITING %d\n",
 			msg->VMWE_ENDPOINT);
 		return EINVAL;

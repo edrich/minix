@@ -79,14 +79,17 @@ int do_fork(message *msg)
 	return(ENOMEM);
   }
 
-  /* Only inherit these flags. */
+  /* Only inherit these flags.  The child has one thread. */
   vmc->vm_flags &= VMF_INUSE;
+  vmc->vm_lwps = 0;
 
   /* Deal with ACLs. */
   acl_fork(vmc);
 
-  /* Tell kernel about the (now successful) FORK. */
-  if((r=sys_fork(vmp->vm_endpoint, childproc,
+  /* Tell kernel about the (now successful) FORK.  The caller may be a
+   * thread of vmp (Phase 13): the kernel copies the caller.
+   */
+  if((r=sys_fork(msg->VMF_ENDPOINT, childproc,
 	&vmc->vm_endpoint, PFF_VMINHIBIT, &msgaddr)) != OK) {
         panic("do_fork can't sys_fork: %d", r);
   }
@@ -114,3 +117,51 @@ int do_fork(message *msg)
   return OK;
 }
 
+
+/*===========================================================================*
+ *				do_lwp_create				     *
+ *===========================================================================*/
+int do_lwp_create(message *msg)
+{
+/* PM creates a thread (Phase 13) of the process VMF_ENDPOINT (possibly
+ * itself a thread) in slot VMF_SLOTNO.  The thread shares the address space,
+ * so its slot gets no page table or regions: it only points at the slot
+ * that owns them.  The kernel gives it the same page table root and starts
+ * it from the ucontext_t at VMLC_CTX.
+ */
+  int r, proc, slot;
+  struct vmproc *vmp, *vmt;
+
+  if(vm_isokendpt(msg->VMF_ENDPOINT, &proc) != OK) {
+	printf("VM: bogus endpoint VM_LWP_CREATE %d\n", msg->VMF_ENDPOINT);
+	return EINVAL;
+  }
+
+  slot = msg->VMF_SLOTNO;
+  if(slot < 0 || slot >= NR_PROCS) {
+	printf("VM: bogus slotno VM_LWP_CREATE %d\n", slot);
+	return EINVAL;
+  }
+
+  vmp = &vmproc[proc];		/* owner of the address space */
+  vmt = &vmproc[slot];		/* the new thread */
+  assert(vmt->vm_slot == slot);
+  if(vmt->vm_flags & VMF_INUSE)
+	return EINVAL;
+
+  if((r=sys_lwp_create(msg->VMF_ENDPOINT, slot, (vir_bytes) msg->VMLC_CTX,
+	&vmt->vm_endpoint)) != OK)
+	return r;	/* e.g. a bad context pointer, or a system process */
+
+  vmt->vm_flags = VMF_INUSE | VMF_LWP;
+  vmt->vm_as = proc;
+  vmt->vm_lwps = 0;
+  vmt->vm_acl = vmp->vm_acl;
+  acl_fork(vmt);	/* never a system process's ACL slot */
+  region_init(&vmt->vm_regions_avl);
+  vmt->vm_region_top = 0;
+  vmp->vm_lwps++;
+
+  msg->VMF_CHILD_ENDPOINT = vmt->vm_endpoint;
+  return OK;
+}

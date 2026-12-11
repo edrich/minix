@@ -208,6 +208,9 @@
 
 /* AMD_MSR_EFER and its bits are in <machine/vm.h> */
 #define AMD_MSR_STAR		0xC0000081	/* SYSCALL params msr */
+#define AMD_MSR_FSBASE		0xC0000100	/* %fs base (user TLS) */
+/* User addresses are below this (47-bit canonical lower half). */
+#define X86_64_USER_TOP		0x0000800000000000UL
 
 /* trap styles recorded on kernel entry and exit */
 #define KTS_NONE	1 /* invalid */

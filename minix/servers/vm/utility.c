@@ -81,8 +81,9 @@ struct memory *mem_chunks)                      /* store mem chunks here */
 /*===========================================================================*
  *                              vm_isokendpt                           	     *
  *===========================================================================*/
-int vm_isokendpt(endpoint_t endpoint, int *procn)
+int vm_isokendpt_slot(endpoint_t endpoint, int *procn)
 {
+/* The slot of 'endpoint' itself, also for a thread. */
         *procn = _ENDPOINT_P(endpoint);
         if(*procn < 0 || *procn >= NR_PROCS)
 		return EINVAL;
@@ -91,6 +92,22 @@ int vm_isokendpt(endpoint_t endpoint, int *procn)
         if(*procn >= 0 && !(vmproc[*procn].vm_flags & VMF_INUSE))
                 return EDEADEPT;
         return OK;
+}
+
+int vm_isokendpt(endpoint_t endpoint, int *procn)
+{
+/* The slot whose address space 'endpoint' runs in: for a thread (Phase 13)
+ * that of its process, so that every memory operation works on the one
+ * shared address space.  Code that needs the caller itself (to reply to
+ * it, signal it, or tell the kernel about it) keeps the endpoint.
+ */
+	int r;
+
+	if((r = vm_isokendpt_slot(endpoint, procn)) != OK)
+		return r;
+	if(vmproc[*procn].vm_flags & VMF_LWP)
+		*procn = vmproc[*procn].vm_as;
+	return OK;
 }
 
 

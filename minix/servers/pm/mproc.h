@@ -83,6 +83,13 @@ EXTERN struct mproc {
   uint64_t mp_corelim_cur;
   uint64_t mp_corelim_max;
 
+  /* Threads (Phase 13).  A thread's slot (LWP) belongs to the process in
+   * slot mp_leader, which counts its threads in mp_nlwps.  A thread has
+   * pid 0 and process group 0, so no pid or group search matches it.
+   */
+  int mp_leader;
+  int mp_nlwps;
+
   int mp_magic;			/* sanity check, MP_MAGIC */
 } mproc[NR_PROCS];
 
@@ -106,5 +113,6 @@ EXTERN struct mproc {
 #define DELAY_CALL	0x20000	/* waiting for call before sending signal */
 #define TAINTED		0x40000 /* process is 'tainted' */
 #define EVENT_CALL	0x80000	/* waiting for process event subscriber */
+#define LWP		0x100000 /* a thread of process mp_leader (Phase 13) */
 
 #define MP_MAGIC	0xC0FFEE0

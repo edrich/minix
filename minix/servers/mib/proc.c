@@ -573,7 +573,7 @@ mib_kern_lwp(struct mib_call * call, struct mib_node * node __unused,
 	for (; mslot <= last_mslot; mslot++) {
 		mp = &mproc_tab[mslot];
 
-		if ((mp->mp_flags & (IN_USE | TRACE_ZOMBIE | ZOMBIE)) !=
+		if ((mp->mp_flags & (IN_USE | TRACE_ZOMBIE | ZOMBIE | LWP)) !=
 		    IN_USE)
 			continue;
 
@@ -854,7 +854,8 @@ mib_kern_proc2(struct mib_call * call, struct mib_node * node __unused,
 	for (mslot = 0; mslot < NR_PROCS; mslot++) {
 		mp = &mproc_tab[mslot];
 
-		if (!(mp->mp_flags & IN_USE))
+		/* Threads (Phase 13) are not processes. */
+		if ((mp->mp_flags & (IN_USE | LWP)) != IN_USE)
 			continue;
 
 		switch (req) {

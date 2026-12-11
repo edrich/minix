@@ -87,6 +87,9 @@ main(void)
 		result = SUSPEND;		/* don't reply */
 	} else if (call_nr == PROC_EVENT_REPLY) {
 		result = do_proc_event_reply();
+	} else if (mp->mp_flags & LWP) {
+		/* A thread of a process (Phase 13): few calls so far. */
+		result = IS_PM_CALL(call_nr) ? lwp_call(call_nr) : ENOSYS;
 	} else if (IS_PM_CALL(call_nr)) {
 		/* If the system call number is valid, perform the call. */
 		call_index = (unsigned int) (call_nr - PM_BASE);

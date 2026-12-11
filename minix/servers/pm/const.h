@@ -7,6 +7,7 @@
 
 #define NO_PID	           0	/* pid value indicating no process */
 #define INIT_PID	   1	/* INIT's process id number */
+#define LAST_FEW	   2	/* last few slots reserved for superuser */
 
 #define NO_TRACER	   0	/* process is not being traced */
 

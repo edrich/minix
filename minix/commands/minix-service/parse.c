@@ -755,6 +755,7 @@ struct
 	{ "GETRUSAGE",		VM_GETRUSAGE },
 	{ "RS_PREPARE",		VM_RS_PREPARE },
 	{ "MPROTECT",		VM_MPROTECT },
+	{ "LWP_CREATE",		VM_LWP_CREATE },
 	{ NULL,			0 },
 };
 

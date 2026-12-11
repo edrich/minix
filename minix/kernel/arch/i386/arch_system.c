@@ -10,6 +10,7 @@
 #include <minix/cpufeature.h>
 #include <assert.h>
 #include <signal.h>
+#include <sys/ucontext.h>
 #include <machine/vm.h>
 
 #include <minix/u64.h>
@@ -177,8 +178,76 @@ void arch_proc_reset(struct proc *pr)
 	pr->p_reg.es = 
 	pr->p_reg.ds = USER_DS_SELECTOR;
 
+	pr->p_seg.p_tlsbase = 0;
+
 	/* set full context and make sure it gets restored */
 	arch_proc_setcontext(pr, &reg, 0, KTS_FULLCONTEXT);
+}
+
+/*===========================================================================*
+ *				arch_lwp_checkcontext			     *
+ *===========================================================================*/
+int arch_lwp_checkcontext(const ucontext_t *uc)
+{
+	(void) uc;	/* any 32-bit TLS base will do */
+	return OK;
+}
+
+/*===========================================================================*
+ *				arch_lwp_setcontext			     *
+ *===========================================================================*/
+void arch_lwp_setcontext(struct proc *p, const ucontext_t *uc)
+{
+/* Start a new thread from the registers in its creator's ucontext_t (the
+ * NetBSD layout).  Segment selectors are the kernel's (user %gs is
+ * USER_TLS_SELECTOR or USER_DS_SELECTOR, see arch_set_tlsbase); only the
+ * user bits of eflags are taken.
+ */
+	const __greg_t *g = uc->uc_mcontext.__gregs;
+	struct stackframe_s reg = p->p_reg;
+
+	reg.di = g[_REG_EDI];
+	reg.si = g[_REG_ESI];
+	reg.fp = g[_REG_EBP];
+	reg.bx = g[_REG_EBX];
+	reg.dx = g[_REG_EDX];
+	reg.cx = g[_REG_ECX];
+	reg.retreg = g[_REG_EAX];
+	reg.pc = g[_REG_EIP];
+	reg.psw = g[_REG_EFL];
+	reg.sp = g[_REG_UESP];
+
+	arch_proc_setcontext(p, &reg, 1, KTS_FULLCONTEXT);
+
+	p->p_seg.p_tlsbase = (uc->uc_flags & _UC_TLSBASE) ?
+	    uc->uc_mcontext._mc_tlsbase : 0;
+}
+
+/* The %gs selector the return paths to user mode load (mpx.S): the TLS
+ * descriptor for a process with a TLS base, the plain user data segment
+ * otherwise.  Kernel entry zeroes %gs, so it has to be loaded every time.
+ */
+u32_t user_gs_selector = USER_DS_SELECTOR;
+
+/*===========================================================================*
+ *				arch_set_tlsbase			     *
+ *===========================================================================*/
+void arch_set_tlsbase(struct proc *p)
+{
+/* Point the TLS descriptor at the TLS base of the process about to run.
+ * One descriptor: with CONFIG_SMP every CPU would need its own.
+ */
+	static reg_t cur_tlsbase;
+
+	if (p->p_seg.p_tlsbase == 0) {
+		user_gs_selector = USER_DS_SELECTOR;
+		return;
+	}
+	user_gs_selector = USER_TLS_SELECTOR;
+	if (p->p_seg.p_tlsbase != cur_tlsbase) {
+		set_user_tls_desc(p->p_seg.p_tlsbase);
+		cur_tlsbase = p->p_seg.p_tlsbase;
+	}
 }
 
 void arch_set_secondary_ipc_return(struct proc *p, u32_t val)
@@ -516,6 +585,8 @@ struct proc * arch_finish_switch_to_user(void)
         	p->p_reg.psw |= TRACEBIT;
 	else
         	p->p_reg.psw &= ~TRACEBIT;
+
+	arch_set_tlsbase(p);
 
 	return p;
 }

@@ -358,6 +358,8 @@
 
 /* Flags for PR_FORK_FLAGS. */
 #define PFF_VMINHIBIT	0x01	/* Don't schedule until release by VM. */
+#define PFF_LWP		0x02	/* New thread: share the address space, start
+				 * from the mcontext_t at ctx (Phase 13). */
 
 /* SYS_SAFEMEMSET */
 #define SMS_DST		m2_i1	/* dst endpoint */
@@ -779,8 +781,15 @@
 /* mprotect(2): m_mmap.addr, .len, .prot */
 #define VM_MPROTECT		(VM_RQ_BASE+49)
 
+/* PM: a new thread (Phase 13) in slot VMF_SLOTNO shares the address space
+ * of VMF_ENDPOINT and starts from the ucontext_t at VMLC_CTX in it.  Result
+ * in VMF_CHILD_ENDPOINT.
+ */
+#define VM_LWP_CREATE		(VM_RQ_BASE+50)
+#	define VMLC_CTX			m1_p1
+
 /* Total. */
-#define NR_VM_CALLS				50
+#define NR_VM_CALLS				51
 #define VM_CALL_MASK_SIZE			BITMAP_CHUNKS(NR_VM_CALLS)
 
 /* not handled as a normal VM call, thus at the end of the reserved rage */

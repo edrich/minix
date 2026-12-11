@@ -10,6 +10,7 @@
 #include <minix/cpufeature.h>
 #include <assert.h>
 #include <signal.h>
+#include <sys/ucontext.h>
 #include <machine/vm.h>
 
 #include <minix/u64.h>
@@ -144,8 +145,84 @@ void arch_proc_reset(struct proc *pr)
 	reg.cs = USER_CS_SELECTOR;
 	reg.ss = USER_DS_SELECTOR;
 
+	pr->p_seg.p_tlsbase = 0;
+
 	/* set full context and make sure it gets restored */
 	arch_proc_setcontext(pr, &reg, 0, KTS_FULLCONTEXT);
+}
+
+/*===========================================================================*
+ *				arch_lwp_checkcontext			     *
+ *===========================================================================*/
+int arch_lwp_checkcontext(const ucontext_t *uc)
+{
+/* A new thread's TLS base ends up in the %fs base MSR: writing a
+ * non-canonical address there would fault in the kernel.
+ */
+	if ((uc->uc_flags & _UC_TLSBASE) &&
+	    uc->uc_mcontext._mc_tlsbase >= X86_64_USER_TOP)
+		return EINVAL;
+	return OK;
+}
+
+/*===========================================================================*
+ *				arch_lwp_setcontext			     *
+ *===========================================================================*/
+void arch_lwp_setcontext(struct proc *p, const ucontext_t *uc)
+{
+/* Start a new thread from the registers in its creator's ucontext_t (the
+ * NetBSD layout).  Segment selectors stay the copied user ones; only the
+ * user bits of rflags are taken.
+ */
+	const __greg_t *g = uc->uc_mcontext.__gregs;
+	struct stackframe_s reg = p->p_reg;
+
+	reg.r15 = g[_REG_R15];
+	reg.r14 = g[_REG_R14];
+	reg.r13 = g[_REG_R13];
+	reg.r12 = g[_REG_R12];
+	reg.r11 = g[_REG_R11];
+	reg.r10 = g[_REG_R10];
+	reg.r9 = g[_REG_R9];
+	reg.r8 = g[_REG_R8];
+	reg.di = g[_REG_RDI];
+	reg.si = g[_REG_RSI];
+	reg.fp = g[_REG_RBP];
+	reg.bx = g[_REG_RBX];
+	reg.dx = g[_REG_RDX];
+	reg.cx = g[_REG_RCX];
+	reg.retreg = g[_REG_RAX];
+	reg.pc = g[_REG_RIP];
+	reg.psw = g[_REG_RFLAGS];
+	reg.sp = g[_REG_RSP];
+
+	arch_proc_setcontext(p, &reg, 1, KTS_FULLCONTEXT);
+
+	p->p_seg.p_tlsbase = (uc->uc_flags & _UC_TLSBASE) ?
+	    uc->uc_mcontext._mc_tlsbase : 0;
+}
+
+/*===========================================================================*
+ *				arch_set_tlsbase			     *
+ *===========================================================================*/
+void arch_set_tlsbase(struct proc *p)
+{
+/* Load the TLS base of the process about to run into the %fs base MSR, if
+ * the CPU has another one.  The kernel itself never uses %fs.
+ */
+#ifdef CONFIG_SMP
+	static reg_t cur_tlsbase[CONFIG_MAX_CPUS];
+	reg_t *cur = &cur_tlsbase[cpuid];
+#else
+	static reg_t cur_tlsbase;
+	reg_t *cur = &cur_tlsbase;
+#endif
+
+	if (p->p_seg.p_tlsbase == *cur)
+		return;
+	ia32_msr_write(AMD_MSR_FSBASE, (u32_t) (p->p_seg.p_tlsbase >> 32),
+	    (u32_t) p->p_seg.p_tlsbase);
+	*cur = p->p_seg.p_tlsbase;
 }
 
 void arch_set_secondary_ipc_return(struct proc *p, reg_t val)
@@ -488,6 +565,8 @@ struct proc * arch_finish_switch_to_user(void)
         	p->p_reg.psw |= TRACEBIT;
 	else
         	p->p_reg.psw &= ~TRACEBIT;
+
+	arch_set_tlsbase(p);
 
 	return p;
 }

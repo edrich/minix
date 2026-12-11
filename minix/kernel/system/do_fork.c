@@ -5,6 +5,7 @@
  *   m_lsys_krn_sys_fork.endpt		(parent, process that forked)
  *   m_lsys_krn_sys_fork.slot		(child's process table slot)
  *   m_lsys_krn_sys_fork.flags		(fork flags)
+ *   m_lsys_krn_sys_fork.ctx		(PFF_LWP: ucontext_t of the thread)
  *   m_krn_lsys_sys_fork.endpt		(endpoint of the child)
  *   m_krn_lsys_sys_fork.msgaddr	(new memory map for the child)
  */
@@ -17,8 +18,14 @@
 
 #include <minix/endpoint.h>
 #include <minix/u64.h>
+#include <sys/ucontext.h>
 
 #if USE_FORK
+
+/* The context of a new thread, copied in from its creator (the kernel is not
+ * reentrant, so one static buffer will do).
+ */
+static ucontext_t lwp_uc;
 
 /*===========================================================================*
  *				do_fork					     *
@@ -37,6 +44,7 @@ int do_fork(struct proc * caller, message * m_ptr)
   int gen;
   int p_proc;
   int namelen;
+  int lwp, r;
 
   if(!isokendpt(m_ptr->m_lsys_krn_sys_fork.endpt, &p_proc))
 	return EINVAL;
@@ -53,6 +61,25 @@ int do_fork(struct proc * caller, message * m_ptr)
 	return EINVAL;
   }
 
+  /* PFF_LWP: the child is a new thread of the caller's process (Phase 13).
+   * Only unprivileged processes may have threads: system services stay
+   * single-threaded.  Get the thread's initial context before anything
+   * changes, so that a bad context pointer leaves no trace.
+   */
+  lwp = (m_ptr->m_lsys_krn_sys_fork.flags & PFF_LWP) != 0;
+  if (lwp) {
+	if (priv(rpp)->s_flags & SYS_PROC)
+		return(EPERM);
+	/* No VM check: the caller is VM.  The context was just written by
+	 * the creating thread, so it is resident unless the pointer is bad.
+	 */
+	if (data_copy(rpp->p_endpoint, m_ptr->m_lsys_krn_sys_fork.ctx,
+	    KERNEL, (vir_bytes) &lwp_uc, sizeof(lwp_uc)) != OK)
+		return(EFAULT);
+	if ((r = arch_lwp_checkcontext(&lwp_uc)) != OK)
+		return(r);
+  }
+
   /* make sure that the FPU context is saved in parent before copy */
   save_fpu(rpp);
   /* Copy parent 'proc' struct to child. And reinitialize some fields. */
@@ -63,7 +90,9 @@ int do_fork(struct proc * caller, message * m_ptr)
   *rpc = *rpp;				/* copy 'proc' struct */
 #if defined(__i386__) || defined(__x86_64__)
   rpc->p_seg.fpu_state = old_fpu_save_area_p;
-  if(proc_used_fpu(rpp))
+  if(lwp)
+	rpc->p_misc_flags &= ~MF_FPU_INITIALIZED;	/* fresh FPU state */
+  else if(proc_used_fpu(rpp))
 	memcpy(rpc->p_seg.fpu_state, rpp->p_seg.fpu_state, FPU_XFP_SIZE);
 #endif
   if(++gen >= _ENDPOINT_MAX_GENERATION)	/* increase generation */
@@ -80,10 +109,10 @@ int do_fork(struct proc * caller, message * m_ptr)
   rpc->p_virt_left = 0;		/* disable, clear the process-virtual timers */
   rpc->p_prof_left = 0;
 
-  /* Mark process name as being a forked copy */
+  /* Mark process name as being a forked copy (a thread keeps its name) */
   namelen = strlen(rpc->p_name);
 #define FORKSTR "*F"
-  if(namelen+strlen(FORKSTR) < sizeof(rpc->p_name))
+  if(!lwp && namelen+strlen(FORKSTR) < sizeof(rpc->p_name))
 	strcat(rpc->p_name, FORKSTR);
 
   /* the child process is not runnable until it's scheduled. */
@@ -121,6 +150,21 @@ int do_fork(struct proc * caller, message * m_ptr)
    */
   RTS_UNSET(rpc, (RTS_SIGNALED | RTS_SIG_PENDING | RTS_P_STOP));
   (void) sigemptyset(&rpc->p_pending);
+
+  if (lwp) {
+	/* A thread keeps the page table (p_cr3 was copied), is in no IPC
+	 * (the creator is receiving PM's reply; the thread must not get it)
+	 * and starts from its own context.
+	 */
+	RTS_UNSET(rpc, (RTS_RECEIVING | RTS_SENDING));
+	rpc->p_misc_flags &= ~(MF_REPLY_PEND | MF_DELIVERMSG);
+	rpc->p_getfrom_e = NONE;
+	rpc->p_sendto_e = NONE;
+	rpc->p_caller_q = NULL;
+	rpc->p_q_link = NULL;
+	arch_lwp_setcontext(rpc, &lwp_uc);
+	return OK;
+  }
 
 #if defined(__i386__) || defined(__x86_64__)
   rpc->p_seg.p_cr3 = 0;

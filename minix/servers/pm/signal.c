@@ -32,7 +32,6 @@
 
 static int unpause(struct mproc *rmp);
 static int sig_send(struct mproc *rmp, int signo);
-static void sig_proc_exit(struct mproc *rmp, int signo);
 
 /*===========================================================================*
  *				do_sigaction				     *
@@ -314,6 +313,8 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
 #endif
 	return EDEADEPT; /* process is gone. */
   }
+  if (rmp->mp_flags & LWP)
+	return lwp_ksig(rmp, signo);	/* a thread: pid 0, no group */
   proc_id = rmp->mp_pid;
   mp = &mproc[0];			/* pretend signals are from PM */
   mp->mp_procgrp = rmp->mp_procgrp;	/* get process group right */
@@ -548,7 +549,7 @@ sig_proc(
 /*===========================================================================*
  *				sig_proc_exit				     *
  *===========================================================================*/
-static void
+void
 sig_proc_exit(
 	struct mproc *rmp,		/* process that must exit */
 	int signo			/* signal that caused termination */
@@ -602,6 +603,7 @@ int ksig;			/* non-zero means signal comes from kernel  */
   error_code = ESRCH;
   for (rmp = &mproc[NR_PROCS-1]; rmp >= &mproc[0]; rmp--) {
 	if (!(rmp->mp_flags & IN_USE)) continue;
+	if (rmp->mp_flags & LWP) continue;	/* threads: see lwp_ksig() */
 
 	/* Check for selection. */
 	if (proc_id > 0 && proc_id != rmp->mp_pid) continue;

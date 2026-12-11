@@ -1,3 +1,13 @@
+20261211:
+	First slice of kernel threads (PLAN.md Phase 13.1): _lwp_create(2),
+	_lwp_exit(2), _lwp_self(2) and _lwp_makecontext(3) in libc, backed
+	by new PM calls (PM_LWP_*), a new VM call (VM_LWP_CREATE, which PM
+	is allowed in /etc/system.conf) and a PFF_LWP flag to SYS_FORK; the
+	kernel keeps a per-process TLS base (amd64 FS base, i386 %gs).  The
+	kernel, PM, VM, MIB, libsys and libc must be updated together:
+	rebuild everything, install a new boot image and /etc/system.conf.
+	Threads may not yet make VFS calls (13.3).  test108 covers this.
+
 20261209:
 	pckbd now negotiates PS/2 IntelliMouse wheel packets and reports
 	vertical scrolling through the input server's existing evdev wheel

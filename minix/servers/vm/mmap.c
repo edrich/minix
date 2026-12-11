@@ -204,7 +204,7 @@ static void mmap_file_cont(struct vmproc *vmp, message *replymsg, void *cbarg,
 {
 	message *origmsg = (message *) origmsg_v;
 	message mmap_reply;
-	int result;
+	int result, r;
 	int writable = 0;
 	vir_bytes v = (vir_bytes) MAP_FAILED;
 
@@ -244,8 +244,12 @@ static void mmap_file_cont(struct vmproc *vmp, message *replymsg, void *cbarg,
 	mmap_reply.m_type = result;
 	mmap_reply.m_mmap.retaddr = (void *) v;
 
-	if(ipc_send(vmp->vm_endpoint, &mmap_reply) != OK)
-		panic("VM: mmap_file_cont: ipc_send() failed");
+	/* The requester, not vmp: it may be a thread of vmp (Phase 13), and
+	 * it may have been ended (a thread of an exiting process) meanwhile.
+	 */
+	if((r = ipc_send(origmsg->m_source, &mmap_reply)) != OK &&
+	    r != EDEADSRCDST)
+		panic("VM: mmap_file_cont: ipc_send() failed: %d", r);
 }
 
 /*===========================================================================*

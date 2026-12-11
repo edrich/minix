@@ -39,6 +39,12 @@ do_exec(void)
 {
 	message m;
 
+	/* The new program starts with one thread (Phase 13; until 13.2 the
+	 * others end even if the exec then fails).
+	 */
+	if (mp->mp_nlwps > 0)
+		lwp_destroy_all(mp);
+
 	/* Forward call to VFS */
 	memset(&m, 0, sizeof(m));
 	m.m_type = VFS_PM_EXEC;
