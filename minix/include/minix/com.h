@@ -255,6 +255,7 @@
 #  define SYS_RUNCTL     (KERNEL_CALL + 46)	/* sys_runctl() */
 #  define SYS_GETMCONTEXT (KERNEL_CALL + 50)    /* sys_getmcontext() */
 #  define SYS_SETMCONTEXT (KERNEL_CALL + 51)    /* sys_setmcontext() */
+#	define SMC_TLSBASE	0x01	/* only set the TLS base (Phase 13) */
 
 #  define SYS_UPDATE	 (KERNEL_CALL + 52)	/* sys_update() */
 #  define SYS_EXIT	 (KERNEL_CALL + 53)	/* sys_exit() */

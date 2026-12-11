@@ -73,7 +73,10 @@ spawn(void (*fn)(void *), int i)
 	tls[i].id = i;
 	_lwp_makecontext(&uc, fn, (void *)(intptr_t)i, &tls[i], stacks[i],
 	    STACK_SIZE);
-	if (_lwp_create(&uc, 0, &lid) != 0) return -1;
+	/* Detached: nobody calls _lwp_wait() here (an ended undetached
+	 * thread keeps its slot until then).
+	 */
+	if (_lwp_create(&uc, LWP_DETACHED, &lid) != 0) return -1;
 	return lid;
 }
 
@@ -154,8 +157,8 @@ caller(void *arg)
 
 	result[i] = getpid();
 	errno = 0;
-	if (getuid() != (uid_t)-1 || errno != ENOSYS)
-		err[i] = 1;		/* not allowed from a thread (yet) */
+	if (setsid() != -1 || errno != ENOSYS)
+		err[i] = 1;		/* a VFS matter: not from a thread yet */
 	done[i] = 1;
 	_lwp_exit();
 }
@@ -163,7 +166,9 @@ caller(void *arg)
 static void
 test108b(void)
 {
-/* PM calls from a thread: getpid() is the process's, others ENOSYS. */
+/* PM calls from a thread: getpid() is the process's; calls PM forwards to
+ * VFS get ENOSYS (13.3).
+ */
 	subtest = 2;
 
 	done[3] = err[3] = 0;
@@ -306,11 +311,23 @@ child_killed(void)
 }
 
 static void
+last_one(void *arg)
+{
+	volatile unsigned long n;
+
+	(void)arg;
+	for (n = 0; n < 20000000UL; n++)
+		;
+	_lwp_exit();		/* the last thread: the process exits, 0 */
+}
+
+static void
 child_leader_lwp_exit(void)
 {
-	if (spawn(spinner, 1) == -1) _exit(98);
-	if (_lwp_exit() != -1 || errno != EBUSY) _exit(97);
-	_exit(5);
+	/* The first thread may end while others run (13.2). */
+	if (spawn(last_one, 1) == -1) _exit(98);
+	_lwp_exit();
+	_exit(97);		/* not reached */
 }
 
 static void
@@ -370,7 +387,7 @@ test108d(void)
 	if (!WIFSIGNALED(s) || WTERMSIG(s) != SIGKILL) e(4);
 
 	s = in_child(child_leader_lwp_exit);
-	if (!WIFEXITED(s) || WEXITSTATUS(s) != 5) e(5);
+	if (!WIFEXITED(s) || WEXITSTATUS(s) != 0) e(5);
 
 	s = in_child(child_forks);
 	if (!WIFEXITED(s) || WEXITSTATUS(s) != 3) e(6);

@@ -234,3 +234,10 @@ void arch_set_tlsbase(struct proc *p)
 {
 	(void) p;
 }
+
+int arch_set_proc_tlsbase(struct proc *p, reg_t base)
+{
+	(void) p;
+	(void) base;
+	return ENOSYS;
+}

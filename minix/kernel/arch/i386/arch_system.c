@@ -194,6 +194,16 @@ int arch_lwp_checkcontext(const ucontext_t *uc)
 }
 
 /*===========================================================================*
+ *				arch_set_proc_tlsbase			     *
+ *===========================================================================*/
+int arch_set_proc_tlsbase(struct proc *p, reg_t base)
+{
+/* _lwp_setprivate: loaded on the slot's next return to user mode. */
+	p->p_seg.p_tlsbase = base;
+	return OK;
+}
+
+/*===========================================================================*
  *				arch_lwp_setcontext			     *
  *===========================================================================*/
 void arch_lwp_setcontext(struct proc *p, const ucontext_t *uc)

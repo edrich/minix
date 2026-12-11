@@ -73,6 +73,7 @@ void arch_proc_reset(struct proc *rp);
 void arch_proc_setcontext(struct proc *rp, struct stackframe_s *state,
 	int user, int restorestyle);
 struct __ucontext;
+int arch_set_proc_tlsbase(struct proc *p, reg_t base);
 int arch_lwp_checkcontext(const struct __ucontext *uc);
 void arch_lwp_setcontext(struct proc *rp, const struct __ucontext *uc);
 void arch_set_tlsbase(struct proc *rp);

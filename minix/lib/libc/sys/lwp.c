@@ -1,5 +1,5 @@
-/* Threads (PLAN.md Phase 13): _lwp_create(2), _lwp_exit(2), _lwp_self(2)
- * and _lwp_makecontext(3).  A thread id is the thread's endpoint.
+/* Threads (PLAN.md Phase 13): the _lwp_*(2) calls (PM) and
+ * _lwp_makecontext(3).  A thread id is the thread's endpoint.
  *
  * No _SYSTEM here: errno values must stay positive.
  */
@@ -12,22 +12,36 @@
 #include <lwp.h>
 #include <sys/lwp.h>
 #include <errno.h>
+#include <limits.h>
+#include <time.h>
+
+static int
+lwpcall(int call, vir_bytes ptr, lwpid_t lid, int arg, int arg2,
+    message *mp)
+{
+	message m;
+
+	if (mp == NULL)
+		mp = &m;
+	memset(mp, 0, sizeof(*mp));
+	mp->m_lc_pm_lwp.ptr = ptr;
+	mp->m_lc_pm_lwp.lid = lid;
+	mp->m_lc_pm_lwp.arg = arg;
+	mp->m_lc_pm_lwp.arg2 = arg2;
+	return _syscall(PM_PROC_NR, call, mp);
+}
 
 int
 _lwp_create(const ucontext_t *ctx, unsigned long flags, lwpid_t *new_lwp)
 {
-	message m;
 	int r;
 
-	/* No join and no suspended start yet (13.2). */
-	if (flags & ~LWP_DETACHED) {
-		errno = EINVAL;
+	if (flags & ~(unsigned long)LWP_DETACHED) {
+		errno = EINVAL;		/* LWP_SUSPENDED: not yet */
 		return -1;
 	}
-
-	memset(&m, 0, sizeof(m));
-	m.m_lc_pm_lwp_create.ctx = (vir_bytes)ctx;
-	if ((r = _syscall(PM_PROC_NR, PM_LWP_CREATE, &m)) < 0)
+	if ((r = lwpcall(PM_LWP_CREATE, (vir_bytes)ctx, 0, (int)flags, 0,
+	    NULL)) < 0)
 		return -1;
 	if (new_lwp != NULL)
 		*new_lwp = (lwpid_t)r;
@@ -37,22 +51,128 @@ _lwp_create(const ucontext_t *ctx, unsigned long flags, lwpid_t *new_lwp)
 int
 _lwp_exit(void)
 {
-	message m;
-
-	/* Returns only on failure: the process's first thread cannot leave
-	 * other threads behind yet.
-	 */
-	memset(&m, 0, sizeof(m));
-	return _syscall(PM_PROC_NR, PM_LWP_EXIT, &m);
+	/* Returns only on failure. */
+	return lwpcall(PM_LWP_EXIT, 0, 0, 0, 0, NULL);
 }
 
 lwpid_t
 _lwp_self(void)
 {
+	return (lwpid_t)lwpcall(PM_LWP_SELF, 0, 0, 0, 0, NULL);
+}
+
+int
+_lwp_wait(lwpid_t lid, lwpid_t *departed)
+{
+	int r;
+
+	if ((r = lwpcall(PM_LWP_WAIT, 0, lid, 0, 0, NULL)) < 0)
+		return -1;
+	if (departed != NULL)
+		*departed = (lwpid_t)r;
+	return 0;
+}
+
+int
+_lwp_detach(lwpid_t lid)
+{
+	return lwpcall(PM_LWP_DETACH, 0, lid, 0, 0, NULL);
+}
+
+int
+_lwp_kill(lwpid_t lid, int sig)
+{
+	return lwpcall(PM_LWP_KILL, 0, lid, sig, 0, NULL);
+}
+
+int
+_lwp_wakeup(lwpid_t lid)
+{
+	return lwpcall(PM_LWP_WAKEUP, 0, lid, 0, 0, NULL);
+}
+
+int
+_lwp_suspend(lwpid_t lid)
+{
+	(void)lid;
+	errno = ENOSYS;
+	return -1;
+}
+
+int
+_lwp_continue(lwpid_t lid)
+{
+	(void)lid;
+	errno = ENOSYS;
+	return -1;
+}
+
+void
+_lwp_setprivate(void *p)
+{
+	(void)lwpcall(PM_LWP_SETPRIVATE, (vir_bytes)p, 0, 0, 0, NULL);
+}
+
+void *
+_lwp_getprivate(void)
+{
 	message m;
 
-	memset(&m, 0, sizeof(m));
-	return (lwpid_t)_syscall(PM_PROC_NR, PM_LWP_SELF, &m);
+	if (lwpcall(PM_LWP_GETPRIVATE, 0, 0, 0, 0, &m) < 0)
+		return NULL;
+	return (void *)m.m_pm_lc_lwp.ptr;
+}
+
+/* _lwp_park() in <lwp.h> is renamed to this (NetBSD 6 timespec ABI). */
+int ___lwp_park60(clockid_t, int, const struct timespec *, lwpid_t,
+    const void *, const void *);
+
+int
+___lwp_park60(clockid_t clock_id, int flags, const struct timespec *ts,
+    lwpid_t unpark, const void *hint, const void *unparkhint)
+{
+	(void)hint;
+	(void)unparkhint;
+	return lwpcall(PM_LWP_PARK, (vir_bytes)ts, unpark, (int)clock_id,
+	    flags, NULL);
+}
+
+int
+_lwp_unpark(lwpid_t lid, const void *hint)
+{
+	(void)hint;
+	return lwpcall(PM_LWP_UNPARK, 0, lid, 0, 0, NULL);
+}
+
+ssize_t
+_lwp_unpark_all(const lwpid_t *targets, size_t ntargets, const void *hint)
+{
+	(void)hint;
+	if (ntargets > INT_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	return lwpcall(PM_LWP_UNPARK_ALL, (vir_bytes)targets, 0,
+	    (int)ntargets, 0, NULL);
+}
+
+int
+_lwp_setname(lwpid_t lid, const char *name)
+{
+	char buf[PROC_NAME_LEN];
+
+	/* PM copies a fixed-size buffer. */
+	strlcpy(buf, name, sizeof(buf));
+	return lwpcall(PM_LWP_SETNAME, (vir_bytes)buf, lid, 0, 0, NULL);
+}
+
+int
+_lwp_getname(lwpid_t lid, char *name, size_t len)
+{
+	if (len > INT_MAX)
+		len = INT_MAX;
+	return lwpcall(PM_LWP_GETNAME, (vir_bytes)name, lid, (int)len, 0,
+	    NULL);
 }
 
 /* A thread's start function returns to __lwp_return, with the stack 8 (amd64)

@@ -81,6 +81,7 @@ int do_sigaction(void)
   mp->mp_sigact[sig_nr].sa_mask = svec.sa_mask;
   mp->mp_sigact[sig_nr].sa_flags = svec.sa_flags;
   mp->mp_sigreturn = m_in.m_lc_pm_sig.ret;
+  lwp_sync_sigstate(mp);	/* the process's threads (Phase 13) */
   return(OK);
 }
 
@@ -313,8 +314,8 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
 #endif
 	return EDEADEPT; /* process is gone. */
   }
-  if (rmp->mp_flags & LWP)
-	return lwp_ksig(rmp, signo);	/* a thread: pid 0, no group */
+  if (rmp->mp_flags & LWP_ZOMBIE)
+	return EDEADEPT;
   proc_id = rmp->mp_pid;
   mp = &mproc[0];			/* pretend signals are from PM */
   mp->mp_procgrp = rmp->mp_procgrp;	/* get process group right */
@@ -338,7 +339,15 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
   	id = proc_id;
   	break;
   }
-  check_sig(id, signo, TRUE /* ksig */);
+  if (rmp->mp_flags & LWP) {
+	/* A thread (Phase 13): the signal is for the thread itself (a trap
+	 * runs its handler), and it has no pid or group.  SIGSNDELAY only
+	 * ends a delayed stop, below.
+	 */
+	if (signo != SIGSNDELAY)
+		sig_proc(rmp, signo, TRUE /*trace*/, TRUE /*ksig*/);
+  } else
+	check_sig(id, signo, TRUE /* ksig */);
   mp->mp_procgrp = 0;			/* restore proper PM process group */
 
   /* If SIGSNDELAY is set, an earlier sys_stop() failed because the process was
@@ -376,7 +385,8 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
   }
 
   /* See if the process is still alive */
-  if ((mproc[proc_nr].mp_flags & (IN_USE | EXITING)) == IN_USE)  {
+  if ((mproc[proc_nr].mp_flags & (IN_USE | EXITING | LWP_ZOMBIE)) == IN_USE &&
+      mproc[proc_nr].mp_endpoint == proc_nr_e)  {
       return OK; /* signal has been delivered */
   }
   else {
@@ -413,6 +423,27 @@ sig_proc(
   slot = (int) (rmp - mproc);
   if ((rmp->mp_flags & (IN_USE | EXITING)) != IN_USE) {
 	panic("PM: signal %d sent to exiting process %d\n", signo, slot);
+  }
+  if (rmp->mp_flags & LWP_ZOMBIE)
+	return;			/* an ended thread */
+
+  /* A signal for a process with threads (Phase 13) goes to its first thread
+   * unless that blocks it or cannot take it now, else to another thread
+   * that does not block it.  Not a trap of the first thread itself.
+   */
+  if (rmp->mp_nlwps > 0 && !(rmp->mp_flags & LWP) &&
+      !(ksig && sigismember(&noign_sset, signo)) &&
+      !sigismember(&rmp->mp_ignore, signo) &&
+      ((rmp->mp_flags & LEADER_EXITED) ||
+      ((rmp->mp_flags & (VFS_CALL | EVENT_CALL)) ?
+      sigismember(&rmp->mp_catch, signo) :
+      sigismember(&rmp->mp_sigmask, signo)))) {
+	struct mproc *rmt;
+
+	if ((rmt = lwp_pick(rmp, signo)) != NULL) {
+		sig_proc(rmt, signo, FALSE /*trace*/, ksig);
+		return;
+	}
   }
 
   if (trace == TRUE && rmp->mp_tracer != NO_TRACER && signo != SIGKILL) {
@@ -555,6 +586,8 @@ sig_proc_exit(
 	int signo			/* signal that caused termination */
 )
 {
+  if (rmp->mp_flags & LWP)
+	rmp = &mproc[rmp->mp_leader];	/* a thread: its process ends */
   rmp->mp_sigstatus = (char) signo;
   if (sigismember(&core_sset, signo)) {
 	if(!(rmp->mp_flags & PRIV_PROC)) {
@@ -683,10 +716,17 @@ check_pending(register struct mproc *rmp)
 			 * cases, the process is stopped.
 			 */
 			assert(rmp->mp_flags & PROC_STOPPED);
-			break;
+			return;
 		}
+		if ((rmp->mp_flags & (IN_USE | EXITING | LWP_ZOMBIE)) !=
+		    IN_USE)
+			return;
 	}
   }
+
+  /* A thread also takes its process's pending signals. */
+  if (rmp->mp_flags & LWP)
+	lwp_check_group_pending(rmp);
 }
 
 /*===========================================================================*
@@ -749,14 +789,27 @@ unpause(
   if (rmp->mp_flags & DELAY_CALL)
 	return FALSE;
 
-  /* Check to see if process is hanging on a WAIT or SIGSUSPEND call. */
-  if (rmp->mp_flags & (WAITING | SIGSUSPENDED)) {
+  /* Check to see if process is hanging on a WAIT or SIGSUSPEND call, or (a
+   * thread, Phase 13) on _lwp_park or _lwp_wait.
+   */
+  if (rmp->mp_flags & (WAITING | SIGSUSPENDED | PARKED | LWP_WAITING)) {
 	/* Stop the process from running. Do not interrupt the actual call yet.
 	 * sig_send() will interrupt the call and resume the process afterward.
 	 * No delay calls: we know for a fact that the process called us.
 	 */
 	stop_proc(rmp, FALSE /*may_delay*/);
 
+	return TRUE;
+  }
+
+  /* A thread (Phase 13) makes no VFS calls yet: once it is stopped, it is
+   * unpaused.  This also covers the thread that is making the current call
+   * to PM: the handler is set up before the reply, as for SIGSUSPENDED.
+   */
+  if (rmp->mp_flags & LWP) {
+	if (!(rmp->mp_flags & PROC_STOPPED) && !stop_proc(rmp, TRUE /*may_delay*/))
+		return FALSE;
+	rmp->mp_flags |= UNPAUSED;
 	return TRUE;
   }
 
@@ -818,6 +871,7 @@ sig_send(
   if (sigflags & SA_RESETHAND) {
 	sigdelset(&rmp->mp_catch, signo);
 	rmp->mp_sigact[signo].sa_handler = SIG_DFL;
+	lwp_sync_sigstate(rmp);
   }
   sigdelset(&rmp->mp_sigpending, signo);
   sigdelset(&rmp->mp_ksigpending, signo);
@@ -837,8 +891,10 @@ sig_send(
   }
 
   /* Was the process suspended in PM? Then interrupt the blocking call. */
-  if (rmp->mp_flags & (WAITING | SIGSUSPENDED)) {
-	rmp->mp_flags &= ~(WAITING | SIGSUSPENDED);
+  if (rmp->mp_flags & (WAITING | SIGSUSPENDED | PARKED | LWP_WAITING)) {
+	if (rmp->mp_flags & PARKED)
+		lwp_unpark_cancel(rmp);
+	rmp->mp_flags &= ~(WAITING | SIGSUSPENDED | LWP_WAITING);
 
 	reply(slot, EINTR);
 
@@ -854,9 +910,12 @@ sig_send(
 	/* If the process was not suspended in PM, VFS must first have
 	 * confirmed that it has tried to unsuspend any blocking call. Thus, we
 	 * got here from restart_sigs() as part of handling PM_UNPAUSE_REPLY,
-	 * and restart_sigs() will resume the process later.
+	 * and restart_sigs() will resume the process later.  A thread (Phase
+	 * 13) was only stopped by unpause(): resume it now.
 	 */
 	assert(rmp->mp_flags & UNPAUSED);
+	if (rmp->mp_flags & LWP)
+		try_resume_proc(rmp);
   }
 
   return(TRUE);

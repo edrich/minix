@@ -38,9 +38,23 @@ int do_set(void);
 int do_lwp_create(void);
 int do_lwp_exit(void);
 int do_lwp_self(void);
+int do_lwp_wait(void);
+int do_lwp_detach(void);
+int do_lwp_kill(void);
+int do_lwp_wakeup(void);
+int do_lwp_setprivate(void);
+int do_lwp_getprivate(void);
+int do_lwp_park(void);
+int do_lwp_unpark(void);
+int do_lwp_unpark_all(void);
+int do_lwp_setname(void);
+int do_lwp_getname(void);
 int lwp_call(int call_nr);
-int lwp_ksig(struct mproc *rmt, int signo);
 void lwp_destroy_all(struct mproc *rml);
+struct mproc *lwp_pick(struct mproc *rml, int signo);
+void lwp_sync_sigstate(struct mproc *rmp);
+void lwp_check_group_pending(struct mproc *rmt);
+void lwp_unpark_cancel(struct mproc *rmt);
 
 /* main.c */
 int main(void);

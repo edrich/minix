@@ -259,6 +259,7 @@ int sys_sprof(int action, int size, int freq, int type, endpoint_t
 /* machine context */
 int sys_getmcontext(endpoint_t proc, vir_bytes mcp);
 int sys_setmcontext(endpoint_t proc, vir_bytes mcp);
+int sys_settlsbase(endpoint_t proc, vir_bytes base);
 
 /* input */
 int tty_input_inject(int type, int code, int val);

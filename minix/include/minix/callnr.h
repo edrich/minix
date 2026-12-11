@@ -62,8 +62,19 @@
 #define PM_LWP_CREATE		(PM_BASE + 49)	/* threads (Phase 13) */
 #define PM_LWP_EXIT		(PM_BASE + 50)
 #define PM_LWP_SELF		(PM_BASE + 51)
+#define PM_LWP_WAIT		(PM_BASE + 52)
+#define PM_LWP_DETACH		(PM_BASE + 53)
+#define PM_LWP_KILL		(PM_BASE + 54)
+#define PM_LWP_WAKEUP		(PM_BASE + 55)
+#define PM_LWP_SETPRIVATE	(PM_BASE + 56)
+#define PM_LWP_GETPRIVATE	(PM_BASE + 57)
+#define PM_LWP_PARK		(PM_BASE + 58)
+#define PM_LWP_UNPARK		(PM_BASE + 59)
+#define PM_LWP_UNPARK_ALL	(PM_BASE + 60)
+#define PM_LWP_SETNAME		(PM_BASE + 61)
+#define PM_LWP_GETNAME		(PM_BASE + 62)
 
-#define NR_PM_CALLS		52	/* highest number from base plus one */
+#define NR_PM_CALLS		63	/* highest number from base plus one */
 
 /*===========================================================================*
  *				Calls to VFS				     *

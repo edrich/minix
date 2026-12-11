@@ -62,5 +62,16 @@ int (* const call_vec[NR_PM_CALLS])(void) = {
 	CALL(PM_RLIMIT)		= do_rlimit,		/* get/setrlimit(2) */
 	CALL(PM_LWP_CREATE)	= do_lwp_create,	/* _lwp_create(2) */
 	CALL(PM_LWP_EXIT)	= do_lwp_exit,		/* _lwp_exit(2) */
-	CALL(PM_LWP_SELF)	= do_lwp_self		/* _lwp_self(2) */
+	CALL(PM_LWP_SELF)	= do_lwp_self,		/* _lwp_self(2) */
+	CALL(PM_LWP_WAIT)	= do_lwp_wait,		/* _lwp_wait(2) */
+	CALL(PM_LWP_DETACH)	= do_lwp_detach,	/* _lwp_detach(2) */
+	CALL(PM_LWP_KILL)	= do_lwp_kill,		/* _lwp_kill(2) */
+	CALL(PM_LWP_WAKEUP)	= do_lwp_wakeup,	/* _lwp_wakeup(2) */
+	CALL(PM_LWP_SETPRIVATE)	= do_lwp_setprivate,	/* _lwp_setprivate(2) */
+	CALL(PM_LWP_GETPRIVATE)	= do_lwp_getprivate,	/* _lwp_getprivate(2) */
+	CALL(PM_LWP_PARK)	= do_lwp_park,		/* _lwp_park(2) */
+	CALL(PM_LWP_UNPARK)	= do_lwp_unpark,	/* _lwp_unpark(2) */
+	CALL(PM_LWP_UNPARK_ALL)	= do_lwp_unpark_all,	/* _lwp_unpark_all(2) */
+	CALL(PM_LWP_SETNAME)	= do_lwp_setname,	/* _lwp_setname(2) */
+	CALL(PM_LWP_GETNAME)	= do_lwp_getname	/* _lwp_getname(2) */
 };

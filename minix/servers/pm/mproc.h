@@ -88,7 +88,10 @@ EXTERN struct mproc {
    * pid 0 and process group 0, so no pid or group search matches it.
    */
   int mp_leader;
-  int mp_nlwps;
+  int mp_nlwps;			/* on the leader: thread slots, ended ones too */
+  minix_timer_t mp_park_timer;	/* _lwp_park() timeout */
+  lwpid_t mp_wlid;		/* _lwp_wait(): the thread waited for, or 0 */
+  vir_bytes mp_private;		/* _lwp_getprivate() */
 
   int mp_magic;			/* sanity check, MP_MAGIC */
 } mproc[NR_PROCS];
@@ -114,5 +117,11 @@ EXTERN struct mproc {
 #define TAINTED		0x40000 /* process is 'tainted' */
 #define EVENT_CALL	0x80000	/* waiting for process event subscriber */
 #define LWP		0x100000 /* a thread of process mp_leader (Phase 13) */
+#define LWP_ZOMBIE	0x200000 /* thread ended, not yet reaped by _lwp_wait */
+#define DETACHED_LWP	0x400000 /* thread is reaped when it ends */
+#define PARKED		0x800000 /* suspended in _lwp_park() */
+#define LWP_WAITING	0x1000000 /* suspended in _lwp_wait() */
+#define UNPARK_PENDING	0x2000000 /* the next _lwp_park() returns at once */
+#define LEADER_EXITED	0x4000000 /* first thread ended, others run on */
 
 #define MP_MAGIC	0xC0FFEE0

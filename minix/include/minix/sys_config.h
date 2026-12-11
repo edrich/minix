@@ -5,7 +5,7 @@
  *		This section contains user-settable parameters		     *
  *===========================================================================*/
 
-#define _NR_PROCS	256
+#define _NR_PROCS	1024	/* every thread takes a slot (PLAN.md O3) */
 #define _NR_SYS_PROCS	64
 
 /* Set the FP_FORMAT type based on the machine selected, either hw or sw    */

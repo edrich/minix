@@ -1,5 +1,7 @@
 #include "syslib.h"
 
+#include <string.h>
+
 int sys_getmcontext(proc, mcp)
 endpoint_t proc;		/* process retrieving context */
 vir_bytes mcp;			/* where to store context */
@@ -24,9 +26,22 @@ vir_bytes mcp;			/* where to get context from */
   message m;
   int r;
 
+  memset(&m, 0, sizeof(m));
   m.m_lsys_krn_sys_setmcontext.endpt = proc;
   m.m_lsys_krn_sys_setmcontext.ctx_ptr = mcp;
   r = _kernel_call(SYS_SETMCONTEXT, &m);
   return r;
+}
+
+int sys_settlsbase(endpoint_t proc, vir_bytes base)
+{
+/* Set only the TLS base of a thread (Phase 13, _lwp_setprivate). */
+  message m;
+
+  memset(&m, 0, sizeof(m));
+  m.m_lsys_krn_sys_setmcontext.endpt = proc;
+  m.m_lsys_krn_sys_setmcontext.ctx_ptr = base;
+  m.m_lsys_krn_sys_setmcontext.flags = SMC_TLSBASE;
+  return _kernel_call(SYS_SETMCONTEXT, &m);
 }
 

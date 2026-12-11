@@ -451,12 +451,26 @@ typedef struct {
 } mess_lc_pm_exit;
 _ASSERT_MSG_SIZE(mess_lc_pm_exit);
 
+/* The PM_LWP_* calls (threads, Phase 13). */
 typedef struct {
-	vir_bytes ctx;		/* ucontext_t the new thread starts from */
+	vir_bytes ptr;		/* create: ucontext_t; park: timespec;
+				 * unpark_all: lwpid_t[]; set/getname: name;
+				 * setprivate: the pointer */
+	int32_t lid;		/* the target thread (park: one to unpark) */
+	int32_t arg;		/* create: flags; kill: signal; park: clock;
+				 * unpark_all: count; getname: buffer size */
+	int32_t arg2;		/* park: flags (TIMER_ABSTIME) */
+
+	uint8_t padding[56 - sizeof(vir_bytes) - 3 * sizeof(int32_t)];
+} mess_lc_pm_lwp;
+_ASSERT_MSG_SIZE(mess_lc_pm_lwp);
+
+typedef struct {
+	vir_bytes ptr;		/* getprivate: the pointer */
 
 	uint8_t padding[56 - sizeof(vir_bytes)];
-} mess_lc_pm_lwp_create;
-_ASSERT_MSG_SIZE(mess_lc_pm_lwp_create);
+} mess_pm_lc_lwp;
+_ASSERT_MSG_SIZE(mess_pm_lc_lwp);
 
 typedef struct {
 	pid_t pid;
@@ -1287,9 +1301,10 @@ _ASSERT_MSG_SIZE(mess_lsys_krn_sys_setgrant);
 
 typedef struct {
 	endpoint_t endpt;
-	vir_bytes ctx_ptr;
+	vir_bytes ctx_ptr;	/* SMC_TLSBASE: the new TLS base */
+	int flags;		/* SMC_TLSBASE: set only the TLS base */
 
-	uint8_t padding[48];
+	uint8_t padding[44];
 } mess_lsys_krn_sys_setmcontext;
 _ASSERT_MSG_SIZE(mess_lsys_krn_sys_setmcontext);
 
@@ -2476,7 +2491,8 @@ typedef struct noxfer_message {
 		mess_lc_mib_sysctl	m_lc_mib_sysctl;
 		mess_lc_pm_exec		m_lc_pm_exec;
 		mess_lc_pm_exit		m_lc_pm_exit;
-		mess_lc_pm_lwp_create	m_lc_pm_lwp_create;
+		mess_lc_pm_lwp		m_lc_pm_lwp;
+		mess_pm_lc_lwp		m_pm_lc_lwp;
 		mess_lc_pm_getsid	m_lc_pm_getsid;
 		mess_lc_pm_groups	m_lc_pm_groups;
 		mess_lc_pm_itimer	m_lc_pm_itimer;

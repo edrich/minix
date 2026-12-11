@@ -92,6 +92,11 @@ int do_setmcontext(struct proc * caller, message * m_ptr)
   if (!isokendpt(m_ptr->m_lsys_krn_sys_setmcontext.endpt, &proc_nr)) return(EINVAL);
   rp = proc_addr(proc_nr);
 
+  /* Only the TLS base (threads, Phase 13: _lwp_setprivate). */
+  if (m_ptr->m_lsys_krn_sys_setmcontext.flags & SMC_TLSBASE)
+	return arch_set_proc_tlsbase(rp,
+	    (reg_t) m_ptr->m_lsys_krn_sys_setmcontext.ctx_ptr);
+
   /* Get the mcontext structure into our address space.  */
   if ((r = data_copy(m_ptr->m_lsys_krn_sys_setmcontext.endpt,
 		m_ptr->m_lsys_krn_sys_setmcontext.ctx_ptr, KERNEL,

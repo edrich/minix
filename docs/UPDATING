@@ -1,4 +1,16 @@
 20261211:
+	Kernel threads, PM semantics (PLAN.md Phase 13.2): the rest of the
+	_lwp_* calls (wait, detach, kill, wakeup, park/unpark, private,
+	name) as new PM calls, per-thread signal masks and delivery, the
+	first thread may _lwp_exit while others run, and wait4 from a
+	thread.  SYS_SETMCONTEXT gains a flags field (SMC_TLSBASE) and the
+	PM _lwp_create message layout changed.  NR_PROCS is now 1024 (every
+	thread takes a process slot), which grows every per-process table:
+	rebuild everything (kernel, all servers, drivers, libc, libsys and
+	mtop, which sizes its tables by NR_PROCS) and install a new boot
+	image.  test109 covers this.
+
+20261211:
 	First slice of kernel threads (PLAN.md Phase 13.1): _lwp_create(2),
 	_lwp_exit(2), _lwp_self(2) and _lwp_makecontext(3) in libc, backed
 	by new PM calls (PM_LWP_*), a new VM call (VM_LWP_CREATE, which PM
