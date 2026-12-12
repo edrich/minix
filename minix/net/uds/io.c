@@ -161,11 +161,11 @@ uds_io_reset(struct udssock * uds)
 
 	/*
 	 * The UDS service may have the last and only reference to any of these
-	 * file descriptors here.  For that reason, we currently disallow
-	 * transfer of UDS file descriptors, because the close(2) here could
-	 * block on a socket close operation back to us, leading to a deadlock.
-	 * Also, we use a non-blocking variant of close(2), to prevent that we
-	 * end up hanging on sockets with SO_LINGER turned on.
+	 * file descriptors here.  If one is a UDS socket, VFS does not wait for
+	 * us to close it (we are blocked on this very close), but queues the
+	 * close request for us to process after the call.  Also, we use a
+	 * non-blocking variant of close(2), to prevent that we end up hanging
+	 * on sockets with SO_LINGER turned on.
 	 */
 	SIMPLEQ_FOREACH(ufd, &uds->uds_fds, ufd_next) {
 		dprintf(("UDS: closing local fd %d\n", ufd->ufd_fd));

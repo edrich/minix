@@ -616,10 +616,31 @@ sdev_close(dev_t dev, int may_suspend)
 	 * other cases, including close-on-exit, close-on-exec, and even dup2,
 	 * the close is issued as a thread-synchronous request instead.
 	 */
-	if (may_suspend) {
-		if ((sp = get_smap_by_dev(dev, &sock_id)) == NULL)
-			return EIO;
+	if ((sp = get_smap_by_dev(dev, &sock_id)) == NULL)
+		return EIO;
 
+	/*
+	 * The socket driver itself closes a file descriptor for one of its
+	 * own sockets: UDS dropping an in-flight descriptor that was the last
+	 * reference to a UDS socket.  The driver is blocked on this call, so
+	 * it cannot answer a close request now.  Queue the request, do not
+	 * wait for it, and drop the reply (sdev_reply() recognizes it by its
+	 * request ID).  The driver handles the close after this call returns.
+	 */
+	if (sp->smap_endpt == who_e) {
+		memset(&m, 0, sizeof(m));
+		m.m_type = SDEV_CLOSE;
+		m.m_vfs_lsockdriver_simple.req_id = (sockid_t)VFS_PROC_NR;
+		m.m_vfs_lsockdriver_simple.sock_id = sock_id;
+		m.m_vfs_lsockdriver_simple.param = SDEV_NONBLOCK;
+
+		if ((r = asynsend3(sp->smap_endpt, &m, AMF_NOREPLY)) != OK)
+			panic("VFS: asynsend in sdev_close failed: %d", r);
+
+		return OK;
+	}
+
+	if (may_suspend) {
 		/* Prepare the request message. */
 		memset(&m, 0, sizeof(m));
 		m.m_type = SDEV_CLOSE;
@@ -1031,6 +1052,12 @@ sdev_reply(void)
 		    call_nr, who_e);
 		return;
 	}
+
+	/* The reply to a close that the driver requested itself; see
+	 * sdev_close().  Nobody waits for it.
+	 */
+	if (call_nr == SDEV_REPLY && req_id == (sockid_t)VFS_PROC_NR)
+		return;
 
 	if (isokendpt((endpoint_t)req_id, &slot) != OK) {
 		printf("VFS: ignoring sock dev reply from %d for unknown %d\n",

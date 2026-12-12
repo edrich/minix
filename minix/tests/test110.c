@@ -1,7 +1,9 @@
 /* test110: kernel threads and VFS (PLAN.md Phase 13, milestone 13.3):
  * threads block in VFS independently and share the process's file
  * descriptors, directories and credentials; fork, exec and exit from
- * threads; signals interrupt a thread blocked in VFS.
+ * threads; signals interrupt a thread blocked in VFS; many threads in
+ * select() at once, and select() results delivered after another thread
+ * forked (copy-on-write stack).
  *
  * Threads report through shared variables; only the main thread prints.
  */
@@ -553,11 +555,90 @@ test110f(void)
 		if (!wait_for(&res[i]) || err2[i]) e(2);
 }
 
+/* ---- g: select() from many threads, and across a fork ---------------- */
+
+static int
+wait_val(volatile int *p, int v)
+{
+	time_t t0 = time(NULL);
+
+	while (*p != v)
+		if (time(NULL) - t0 > 2 * TIMEOUT) return 0;
+	return 1;
+}
+
+static void
+selector(void *arg)
+{
+	/* Waits in select() for fds[0] to become readable. */
+	int i = (int)(intptr_t)arg;
+	struct timeval tv;
+	fd_set rd;
+
+	FD_ZERO(&rd);
+	FD_SET(fds[0], &rd);
+	tv.tv_sec = TIMEOUT;
+	tv.tv_usec = 0;
+	flag[i] = 1;
+	res[i] = select(fds[0] + 1, &rd, NULL, NULL, &tv);
+	err2[i] = (res[i] < 0) ? errno : 0;
+	flag[i] = 2;
+	_lwp_exit();
+}
+
+static void
+test110g(void)
+{
+	int i, sv[2];
+	char c = 'x';
+	pid_t pid;
+
+	subtest = 7;
+
+	/* More threads in select() than VFS once had select slots (25). */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) e(1);
+	fds[0] = sv[0];
+	for (i = 0; i < 30; i++) {
+		flag[i] = res[i] = err2[i] = 0;
+		if (spawn(selector, i) == -1) e(2);
+	}
+	for (i = 0; i < 30; i++)
+		if (!wait_for(&flag[i])) e(3);
+	usleep(200000);		/* let them all block */
+	if (write(sv[1], &c, 1) != 1) e(4);
+	for (i = 0; i < 30; i++) {
+		if (!wait_val(&flag[i], 2)) e(5);
+		if (res[i] != 1 || err2[i] != 0) e(5);
+	}
+	if (close(sv[0]) != 0 || close(sv[1]) != 0) e(6);
+
+	/* A fork while a thread waits makes the thread's stack copy-on-write;
+	 * the result still has to reach it.  Readiness on a socket is
+	 * reported to VFS by the socket driver (not by a VFS call), so VFS
+	 * copies the result from its main thread.
+	 */
+	for (i = 0; i < 4; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) e(7);
+		fds[0] = sv[0];
+		flag[0] = res[0] = err2[0] = 0;
+		if (spawn(selector, 0) == -1) e(8);
+		if (!wait_for(&flag[0])) e(9);
+		usleep(100000);
+		if ((pid = fork()) == -1) e(10);
+		if (pid == 0) _exit(0);
+		if (write(sv[1], &c, 1) != 1) e(11);
+		if (!wait_val(&flag[0], 2)) e(12);
+		if (res[0] != 1 || err2[0] != 0) e(12);
+		if (waitpid(pid, NULL, 0) != pid) e(13);
+		if (close(sv[0]) != 0 || close(sv[1]) != 0) e(14);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
 	struct rlimit rl;
-	int i, m = 0x3F;
+	int i, m = 0x7F;
 
 	if (argc == 2 && strcmp(argv[1], "exec-child") == 0)
 		_exit(6);		/* the exec'd program of subtest 4 */
@@ -589,6 +670,7 @@ main(int argc, char **argv)
 		if (m & 0x8) test110d();
 		if (m & 0x10) test110e();
 		if (m & 0x20) test110f();
+		if (m & 0x40) test110g();
 	}
 
 	quit();

@@ -22,13 +22,18 @@
 #include <minix/callnr.h>
 #include <minix/u64.h>
 #include <string.h>
+#include <stdlib.h>
 #include <assert.h>
 
 #include "file.h"
 #include "vnode.h"
 
-/* max. number of simultaneously pending select() calls */
-#define MAXSELECTS 25
+/* max. number of simultaneously pending select() calls, system-wide.  With
+ * threads (Phase 13) every thread can have one pending: a WebKit browser
+ * alone keeps dozens of GLib/IPC threads in poll(2), and with the old 25
+ * select() failed with ENOSPC.  An entry is about 3 KB.
+ */
+#define MAXSELECTS 256
 #define FROM_PROC 0
 #define TO_PROC   1
 
@@ -73,6 +78,8 @@ static int select_request_pipe(struct filp *f, int *ops, int block,
 static void select_cancel_all(struct selectentry *e);
 static void select_cancel_filp(struct filp *f);
 static void select_return(struct selectentry *);
+static int select_defer_copyout(struct selectentry *se, struct fproc *rfp);
+static void do_select_copyout(void);
 static void select_restart_filps(void);
 static int tab2ops(int fd, struct selectentry *e);
 static void wipe_select(struct selectentry *s);
@@ -786,19 +793,120 @@ static void select_return(struct selectentry *se)
  * process. This function MUST NOT block its calling thread.
  */
   int r;
+  struct fproc *rfp;
 
   assert(!is_deferred(se));	/* Not done yet, first wait for async reply */
 
+  rfp = se->requestor;
   select_cancel_all(se);
 
   if (se->error != OK)
 	r = se->error;
   else
 	r = copy_fdsets(se, se->nfds, TO_PROC);
+
+  /* Copying the results failed, and we cannot ask VM to fix the memory:
+   * this is the main thread (a pipe or driver event completed the select).
+   * With threads (Phase 13) that happens for real: while one thread waits
+   * in select(), another forks and makes its stack copy-on-write.  Let a
+   * worker thread do the copy and the reply.
+   */
+  if (r == EFAULT && self == NULL && select_defer_copyout(se, rfp) == OK)
+	return;
+
   if (r == OK)
 	r = se->nreadyfds;
 
   revive(se->req_endpt, r);
+}
+
+/* Results of a select whose copy to the caller a worker thread finishes. */
+struct select_copyout {
+  endpoint_t endpt;
+  int nfds, nreadyfds;
+  ixfer_fd_set_ptr vir_readfds, vir_writefds, vir_errorfds;
+  fd_set ready_readfds, ready_writefds, ready_errorfds;
+};
+static struct select_copyout *select_copyouts[NR_PROCS];
+
+/*===========================================================================*
+ *				select_defer_copyout			     *
+ *===========================================================================*/
+static int select_defer_copyout(struct selectentry *se, struct fproc *rfp)
+{
+/* Hand the copy-out of a finished select to a worker thread for the caller.
+ * Like the reply to an accept, from now on the caller is no longer blocked on
+ * select as far as signals are concerned: the worker sends the one reply.
+ * This function MUST NOT block its calling thread.
+ */
+  struct select_copyout *sc;
+  message m;
+  int slot;
+
+  if (rfp == NULL || rfp->fp_endpoint != se->req_endpt ||
+      rfp->fp_blocked_on != FP_BLOCKED_ON_SELECT ||
+      (rfp->fp_flags & FP_REVIVED) || rfp->fp_func != NULL)
+	return EINVAL;
+  slot = (int) (rfp - fproc);
+  if (select_copyouts[slot] != NULL)
+	return EINVAL;
+  if ((sc = malloc(sizeof(*sc))) == NULL)
+	return ENOMEM;
+
+  sc->endpt = se->req_endpt;
+  sc->nfds = se->nfds;
+  sc->nreadyfds = se->nreadyfds;
+  sc->vir_readfds = se->vir_readfds;
+  sc->vir_writefds = se->vir_writefds;
+  sc->vir_errorfds = se->vir_errorfds;
+  sc->ready_readfds = se->ready_readfds;
+  sc->ready_writefds = se->ready_writefds;
+  sc->ready_errorfds = se->ready_errorfds;
+  select_copyouts[slot] = sc;
+
+  rfp->fp_blocked_on = FP_BLOCKED_ON_NONE;
+
+  memset(&m, 0, sizeof(m));
+  m.m_type = VFS_SELECT;
+  worker_start(rfp, do_select_copyout, &m, FALSE /*use_spare*/);
+  return OK;
+}
+
+/*===========================================================================*
+ *				do_select_copyout			     *
+ *===========================================================================*/
+static void do_select_copyout(void)
+{
+/* Worker thread for the caller 'fp': copy the results of its select now that
+ * blocking on VM is possible, and reply.
+ */
+  struct select_copyout *sc;
+  size_t len;
+  int r, slot;
+
+  slot = (int) (fp - fproc);
+  if ((sc = select_copyouts[slot]) == NULL)
+	return;
+  select_copyouts[slot] = NULL;
+
+  len = (size_t) (howmany(sc->nfds, __NFDBITS) * sizeof(__fd_mask));
+  r = OK;
+  if (r == OK && sc->vir_readfds)
+	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_readfds,
+		sc->endpt, (vir_bytes) sc->vir_readfds, len);
+  if (r == OK && sc->vir_writefds)
+	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_writefds,
+		sc->endpt, (vir_bytes) sc->vir_writefds, len);
+  if (r == OK && sc->vir_errorfds)
+	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_errorfds,
+		sc->endpt, (vir_bytes) sc->vir_errorfds, len);
+  if (r == OK)
+	r = sc->nreadyfds;
+
+  /* Only if the caller is still the one that selected (not exited). */
+  if (fp->fp_endpoint == sc->endpt)
+	replycode(sc->endpt, r);
+  free(sc);
 }
 
 

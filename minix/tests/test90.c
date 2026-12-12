@@ -2390,9 +2390,8 @@ test90j(void)
 
 /*
  * Test whether we can deadlock UDS by making it close the last reference to
- * an in-flight file descriptor for a UDS socket.  Currently we allow VFS/UDS
- * to get away with throwing EDEADLK as a sledgehammer approach to preventing
- * problems with in-flight UDS sockets.
+ * an in-flight file descriptor for a UDS socket.  VFS queues such a close
+ * instead of waiting for UDS, so the transfer must succeed.
  */
 static void
 test90k(void)
@@ -2405,10 +2404,7 @@ test90k(void)
 
 	if ((fd2 = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) e(0);
 
-	if ((r = send_fds(fd[0], "X", 1, 0, NULL, 0, &fd2, 1)) != 1) {
-		if (r != -1) e(0);
-		if (errno != EDEADLK) e(0); /* whew */
-	}
+	if ((r = send_fds(fd[0], "X", 1, 0, NULL, 0, &fd2, 1)) != 1) e(0);
 
 	if (close(fd2) != 0) e(0);
 	if (close(fd[0]) != 0) e(0);
@@ -2416,28 +2412,34 @@ test90k(void)
 }
 
 /*
- * Test whether we can make UDS run out of file descriptors by transferring a
- * UDS socket over itself and then closing all other references while it is
- * in-flight.  Currently we allow VFS/UDS to get away with throwing EDEADLK as
- * a sledgehammer approach to preventing problems with in-flight UDS sockets.
+ * Test whether we can make UDS run out of resources by transferring a UDS
+ * socket over itself and then closing all other references while it is
+ * in-flight.  UDS bounds this by its own socket and descriptor tables: once
+ * either is full, creating a socket (ENOBUFS) or the transfer (ENFILE) fails
+ * instead of anything worse.  Closing the receiving socket must then release
+ * all of them again.
  */
 static void
 test90l(void)
 {
 	struct sockaddr_un sun;
-	int i, r, fd, fd2;
+	int i, r, fd, fd2, fds[64];
 
 	subtest = 12;
 
 	fd = get_bound_socket(SOCK_DGRAM, SOCK_PATH_A, &sun);
 
 	for (i = 0; i < OPEN_MAX + 1; i++) {
-		if ((fd2 = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0) e(0);
+		if ((fd2 = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0) {
+			if (errno != ENOBUFS && errno != ENFILE) e(0);
+			if (i == 0) e(0);
+			break;
+		}
 
 		if ((r = send_fds(fd2, "X", 1, 0, (struct sockaddr *)&sun,
 		    sizeof(sun), &fd2, 1)) != 1) {
 			if (r != -1) e(0);
-			if (errno != EDEADLK) e(0); /* whew */
+			if (errno != ENFILE && errno != EMFILE) e(0);
 		}
 
 		if (close(fd2) != 0) e(0); /* have fun in limbo.. */
@@ -2445,6 +2447,16 @@ test90l(void)
 
 	if (close(fd) != 0) e(0);
 	if (unlink(SOCK_PATH_A) != 0) e(0);
+
+	/*
+	 * The closes of the in-flight sockets are queued to UDS; give it a
+	 * moment, then all its sockets must be available again.
+	 */
+	usleep(100000);
+	for (i = 0; i < 64; i++)
+		if ((fds[i] = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0) e(0);
+	for (i = 0; i < 64; i++)
+		if (close(fds[i]) != 0) e(0);
 }
 
 /*
