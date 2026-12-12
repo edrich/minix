@@ -472,13 +472,35 @@ class QemuMinix:
         if args.payload or (args.cmd and not args.raw):
             staging = tempfile.mkdtemp(prefix="x86_qemu-payload-")
             if args.payload:
+                # cp -a keeps symbolic and hard links (a ports tree has
+                # three names per shared library and hard-linked tools;
+                # dereferenced, it no longer fits the guest's /usr).
+                # Links that would dangle in the guest (absolute, or
+                # pointing outside the payload) are replaced by copies.
                 for entry in os.listdir(args.payload):
                     src = os.path.join(args.payload, entry)
-                    dst = os.path.join(staging, entry)
-                    if os.path.isdir(src):
-                        shutil.copytree(src, dst)
-                    else:
-                        shutil.copy2(src, dst)
+                    r = subprocess.run(["cp", "-a", src, staging],
+                                       capture_output=True, text=True)
+                    if r.returncode != 0:
+                        fail(f"payload copy failed: {r.stderr.strip()}")
+                top = os.path.realpath(staging)
+                for root, dirs, files in os.walk(staging):
+                    for n in dirs + files:
+                        p = os.path.join(root, n)
+                        if not os.path.islink(p):
+                            continue
+                        t = os.readlink(p)
+                        real = os.path.realpath(p)
+                        if (not os.path.isabs(t) and
+                                (real == top or real.startswith(top + os.sep))):
+                            continue
+                        if not os.path.exists(real):
+                            continue    # dangling on the host too: keep
+                        os.unlink(p)
+                        if os.path.isdir(real):
+                            shutil.copytree(real, p, symlinks=True)
+                        else:
+                            shutil.copy2(real, p)
             with open(os.path.join(staging, "minix-harness.sh"), "w") as f:
                 f.write(GUEST_DRIVER)
             with open(os.path.join(staging, "harness-cmds.txt"), "w") as f:
@@ -491,9 +513,13 @@ class QemuMinix:
             # Size: 64 MB, or the payload (in 4K blocks) plus a quarter
             # and 16 MB for metadata if that is more.
             used = 0
+            seen = set()        # hard links: count the file once
             for root, dirs, files in os.walk(staging):
                 for n in files + dirs:
                     st = os.lstat(os.path.join(root, n))
+                    if (st.st_dev, st.st_ino) in seen:
+                        continue
+                    seen.add((st.st_dev, st.st_ino))
                     used += (st.st_size + 4095) // 4096 * 4096 + 4096
             size_mb = max(64, (used * 5 // 4) // (1 << 20) + 16)
             fd, testdisk = tempfile.mkstemp(prefix="x86_qemu-disk-", suffix=".img")
