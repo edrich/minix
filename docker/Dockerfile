@@ -30,6 +30,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     git rsync cpio \
     ninja-build pkg-config cmake python3-venv libexpat1-dev \
     gperf hwdata \
+    ruby unifdef shared-mime-info \
  && rm -rf /var/lib/apt/lists/*
 
 # Ports (minix-ports: libdrm, wayland, wlroots, mesa, ...) need a recent
