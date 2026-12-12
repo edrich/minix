@@ -1649,3 +1649,26 @@ _rtld_exclusive_exit(sigset_t *mask)
 
 	sigprocmask(SIG_SETMASK, mask, NULL);
 }
+
+#if defined(__minix)
+/*
+ * libc's write(), linked in from libc_pic, calls the eventfd emulation
+ * (eventfd.c) through a weak reference.  ld.elf_so does not process its own
+ * PLT relocations, so in here that call jumped to an unrelocated address:
+ * every error message (a missing library, a bad LD_PRELOAD) crashed instead
+ * of being printed.  Resolve the reference inside ld.elf_so, hidden, so that
+ * it neither needs the PLT nor interposes on libc's real hook.
+ */
+ssize_t __libc_eventfd_write(int, const void *, size_t, int *)
+    __attribute__((__visibility__("hidden")));
+
+ssize_t
+__libc_eventfd_write(int fd, const void *buf, size_t nbytes, int *handled)
+{
+	(void)fd;
+	(void)buf;
+	(void)nbytes;
+	*handled = 0;
+	return 0;
+}
+#endif /* defined(__minix) */
