@@ -22,6 +22,11 @@
  * as aliases, so that poll() can spot epoll fds without system calls.  The
  * instance goes away when its original descriptor is closed (unlike Linux,
  * where the last duplicate counts).
+ *
+ * The tables are shared by the threads of a process and guarded by ep_lock,
+ * which is never held across poll(2): another thread's epoll_create1() may
+ * move the table meanwhile, so epoll_wait() finds its instance again by the
+ * pipe's identity afterwards.
  */
 
 #include <sys/cdefs.h>
@@ -37,6 +42,29 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "reentrant.h"
+
+extern int __isthreaded;
+static mutex_t ep_lock = MUTEX_INITIALIZER;
+
+static int
+ep_lock_take(void)
+{
+	if (!__isthreaded)
+		return 0;
+	mutex_lock(&ep_lock);
+	return 1;
+}
+
+static void
+ep_lock_drop(int locked)
+{
+	int e = errno;
+
+	if (locked)
+		mutex_unlock(&ep_lock);
+	errno = e;
+}
 
 struct epitem {
 	int		fd;
@@ -88,6 +116,18 @@ ep_by_identity(const struct stat *st)
 	for (i = 0; i < neps; i++)
 		if (eps[i].epfd >= 0 && eps[i].dev == st->st_dev &&
 		    eps[i].ino == st->st_ino)
+			return &eps[i];
+	return NULL;
+}
+
+/* The live instance with pipe identity 'dev'/'ino', or NULL. */
+static struct epinst *
+ep_by_devino(dev_t dev, ino_t ino)
+{
+	int i;
+
+	for (i = 0; i < neps; i++)
+		if (eps[i].epfd >= 0 && eps[i].dev == dev && eps[i].ino == ino)
 			return &eps[i];
 	return NULL;
 }
@@ -148,7 +188,7 @@ epoll_create1(int flags)
 {
 	struct epinst *ep = NULL;
 	struct stat st;
-	int p[2], i;
+	int p[2], i, locked;
 
 	if (flags & ~EPOLL_CLOEXEC) {
 		errno = EINVAL;
@@ -156,7 +196,17 @@ epoll_create1(int flags)
 	}
 	if (pipe(p) != 0)
 		return -1;
+	/* The private end never leaks into exec'd programs. */
+	fcntl(p[1], F_SETFD, FD_CLOEXEC);
+	if (flags & EPOLL_CLOEXEC)
+		fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	if (fstat(p[0], &st) != 0) {
+		close(p[0]);
+		close(p[1]);
+		return -1;
+	}
 
+	locked = ep_lock_take();
 	for (i = 0; i < neps; i++) {
 		if (eps[i].epfd == p[0])
 			ep_free(&eps[i]);	/* stale entry, fd reused */
@@ -166,6 +216,7 @@ epoll_create1(int flags)
 	if (ep == NULL) {
 		struct epinst *n = realloc(eps, (neps + 4) * sizeof(*eps));
 		if (n == NULL) {
+			ep_lock_drop(locked);
 			close(p[0]);
 			close(p[1]);
 			errno = ENOMEM;
@@ -180,22 +231,13 @@ epoll_create1(int flags)
 		neps += 4;
 	}
 
-	if (fstat(p[0], &st) != 0) {
-		close(p[0]);
-		close(p[1]);
-		return -1;
-	}
 	ep->epfd = p[0];
 	ep->wfd = p[1];
 	ep->dev = st.st_dev;
 	ep->ino = st.st_ino;
 	ep->items = NULL;
 	ep->nitems = ep->cap = ep->rotor = 0;
-
-	/* The private end never leaks into exec'd programs. */
-	fcntl(p[1], F_SETFD, FD_CLOEXEC);
-	if (flags & EPOLL_CLOEXEC)
-		fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	ep_lock_drop(locked);
 	return p[0];
 }
 
@@ -220,8 +262,8 @@ ep_find(struct epinst *ep, int fd)
 	return -1;
 }
 
-int
-epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
+static int
+ep_ctl(int epfd, int op, int fd, struct epoll_event *event)
 {
 	struct epinst *ep;
 	struct stat st;
@@ -306,6 +348,17 @@ epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 	}
 }
 
+int
+epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
+{
+	int locked, r;
+
+	locked = ep_lock_take();
+	r = ep_ctl(epfd, op, fd, event);
+	ep_lock_drop(locked);
+	return r;
+}
+
 /* Drop members whose fd was closed; return whether any were. */
 static int
 ep_purge_closed(struct epinst *ep)
@@ -356,18 +409,26 @@ epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout)
 	struct epinst *ep;
 	struct pollfd *pfd;
 	int *idx;
-	int i, j, n, r, out, start;
+	int i, j, n, r, out, start, locked, e;
+	dev_t dev;
+	ino_t ino;
 
 	if (maxevents <= 0 || events == NULL) {
 		errno = EINVAL;
 		return -1;
 	}
-	if ((ep = ep_lookup(epfd)) == NULL)
+	locked = ep_lock_take();
+	if ((ep = ep_lookup(epfd)) == NULL) {
+		ep_lock_drop(locked);
 		return -1;
+	}
+	dev = ep->dev;
+	ino = ep->ino;
 
 	pfd = malloc((ep->nitems + 1) * sizeof(*pfd));
 	idx = malloc((ep->nitems + 1) * sizeof(*idx));
 	if (pfd == NULL || idx == NULL) {
+		ep_lock_drop(locked);
 		free(pfd);
 		free(idx);
 		errno = ENOMEM;
@@ -382,28 +443,40 @@ epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout)
 		idx[n++] = ep->items[i].fd;
 	}
 
+	ep_lock_drop(locked);
 	r = poll(pfd, n, timeout);
-	if (r < 0 && errno == EBADF) {
-		/* MINIX poll() fails as a whole on a closed descriptor
-		 * (rather than POLLNVAL): drop closed members, as Linux does
-		 * when the last reference goes away, and try again. */
-		int dropped = ep_purge_closed(ep);
+	e = errno;
+	locked = ep_lock_take();
+	if ((ep = ep_by_devino(dev, ino)) == NULL) {
+		/* Closed by another thread meanwhile. */
+		ep_lock_drop(locked);
 		free(pfd);
 		free(idx);
-		if (!dropped) {
-			errno = EBADF;
-			return -1;
-		}
+		errno = EBADF;
+		return -1;
+	}
+	if (r < 0 && e == EBADF) {
+		/* MINIX poll() fails as a whole on a closed descriptor
+		 * (rather than POLLNVAL): drop closed members, as Linux does
+		 * when the last reference goes away, and try again.  If no
+		 * member is closed now, another thread removed and closed one
+		 * during poll(): try again as well. */
+		(void)ep_purge_closed(ep);
+		ep_lock_drop(locked);
+		free(pfd);
+		free(idx);
 		return epoll_wait(epfd, events, maxevents, timeout);
 	}
 	if (r <= 0) {
+		ep_lock_drop(locked);
 		free(pfd);
 		free(idx);
+		errno = e;
 		return r;	/* 0: timeout; -1: errno set (EINTR...) */
 	}
 
-	/* The interest list cannot have changed during poll() (single
-	 * threaded use), but look items up by fd to be safe. */
+	/* Other threads may have changed the interest list during poll():
+	 * look items up by fd. */
 	out = 0;
 	start = n > 0 ? ep->rotor % n : 0;
 	for (j = 0; j < n && out < maxevents; j++) {
@@ -439,6 +512,7 @@ epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout)
 			ep->items[it].events = 0;
 	}
 	ep->rotor = n > 0 ? (start + j) % n : 0;
+	ep_lock_drop(locked);
 
 	free(pfd);
 	free(idx);
@@ -583,15 +657,20 @@ __libc_epoll_poll(struct pollfd *p, nfds_t nfds, int timeout, int *handled)
 {
 	struct ep_pollset ps;
 	nfds_t i, j;
-	int r, any, retried;
+	int r, any, retried, locked;
 
 	*handled = 0;
+	if (neps == 0)
+		return 0;	/* never used epoll: no lock needed */
+	locked = ep_lock_take();
 	for (any = 0, i = 0; i < nfds && !any; i++)
 		if ((p[i].events & (POLLIN | POLLRDNORM)) &&
 		    ep_candidate(p[i].fd) != NULL)
 			any = 1;
-	if (!any)
+	if (!any) {
+		ep_lock_drop(locked);
 		return 0;	/* no epoll fds: plain poll() */
+	}
 
 	*handled = 1;
 	retried = 0;
@@ -606,6 +685,7 @@ again:
 		if (r == 1)
 			r = ep_pollset_add(&ps, p[i].fd, p[i].events, i);
 		if (r != 0) {
+			ep_lock_drop(locked);
 			free(ps.pfd);
 			free(ps.owner);
 			errno = ENOMEM;
@@ -613,23 +693,32 @@ again:
 		}
 	}
 
+	ep_lock_drop(locked);
 	r = __libc_poll_select(ps.pfd, ps.n, timeout);
-	if (r < 0 && errno == EBADF && !retried) {
+	if (r < 0 && errno == EBADF && retried < 8) {
 		/* A closed fd: drop closed members of all instances (as
-		 * epoll_wait() does), then try once more; an fd closed in
-		 * the caller's own set still fails with EBADF. */
-		int k, dropped = 0;
+		 * epoll_wait() does), then try again. */
+		int k, own_bad = 0;
+		locked = ep_lock_take();
 		for (k = 0; k < neps; k++)
-			if (eps[k].epfd >= 0 && ep_purge_closed(&eps[k]))
-				dropped = 1;
+			if (eps[k].epfd >= 0)
+				(void)ep_purge_closed(&eps[k]);
 		free(ps.pfd);
 		free(ps.owner);
-		if (!dropped) {
+		/* A closed member (dropped now, or removed and closed by
+		 * another thread meanwhile) is retried; a closed descriptor
+		 * in the caller's own set is the caller's EBADF. */
+		for (i = 0; i < nfds && !own_bad; i++)
+			if (p[i].fd >= 0 && ep_candidate(p[i].fd) == NULL &&
+			    fcntl(p[i].fd, F_GETFD) == -1)
+				own_bad = 1;
+		if (own_bad) {
+			ep_lock_drop(locked);
 			errno = EBADF;
 			return -1;
 		}
-		retried = 1;
-		goto again;
+		retried++;
+		goto again;	/* with the lock held */
 	}
 	if (r > 0) {
 		for (j = 0; j < ps.n; j++) {

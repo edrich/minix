@@ -5,7 +5,9 @@
  * EPOLLONESHOT, hangup, timeouts, EINTR, closed members dropping out,
  * eventfd/timerfd/signalfd members, maxevents fairness, fork inheritance,
  * CLOEXEC and reuse of a closed epoll fd number, epoll_pwait() with a
- * signal that is already pending when it is called.
+ * signal that is already pending when it is called; threads waiting on an
+ * instance while another thread creates instances and changes members (the
+ * emulation's tables are shared by the threads of a process).
  */
 
 #include <sys/types.h>
@@ -19,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -497,6 +500,82 @@ test_nested(void)
 	close(inner);
 }
 
+static int thr_ep, thr_sv[2];
+static volatile int thr_stop, thr_bad;
+
+static void *
+thr_waiter(void *arg)
+{
+	struct epoll_event ev[4];
+	struct pollfd pfd;
+	int i, n;
+
+	for (i = 0; !thr_stop; i++) {
+		if ((intptr_t)arg & 1) {
+			n = epoll_wait(thr_ep, ev, 4, 5);
+			if (n < 0 && errno != EINTR) thr_bad = 1;
+			if (n > 0 && ev[0].data.u32 != 7) thr_bad = 2;
+		} else {
+			pfd.fd = thr_ep;
+			pfd.events = POLLIN;
+			pfd.revents = 0;
+			n = poll(&pfd, 1, 5);
+			if (n < 0 && errno != EINTR) thr_bad = 3;
+		}
+	}
+	return NULL;
+}
+
+static void
+test_threads(void)
+{
+	struct epoll_event ev;
+	pthread_t t[4];
+	int i, j, ep[8], q[2];
+	char c = 'x';
+
+	subtest = 9;
+
+	if ((thr_ep = epoll_create1(0)) < 0) e(1);
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, thr_sv) != 0) e(2);
+	memset(&ev, 0, sizeof(ev));
+	ev.events = EPOLLIN;
+	ev.data.u32 = 7;
+	if (epoll_ctl(thr_ep, EPOLL_CTL_ADD, thr_sv[0], &ev) != 0) e(3);
+	if (write(thr_sv[1], &c, 1) != 1) e(4);	/* always readable */
+
+	thr_stop = thr_bad = 0;
+	for (i = 0; i < 4; i++)
+		if (pthread_create(&t[i], NULL, thr_waiter,
+		    (void *)(intptr_t)i) != 0) e(5);
+
+	/* Meanwhile: new instances (the table grows and moves) and members
+	 * coming and going on the instance the threads wait on.
+	 */
+	for (j = 0; j < 40; j++) {
+		for (i = 0; i < 8; i++)
+			if ((ep[i] = epoll_create1(0)) < 0) e(6);
+		if (pipe(q) != 0) e(7);
+		ev.events = EPOLLIN;
+		ev.data.u32 = 8;
+		if (epoll_ctl(thr_ep, EPOLL_CTL_ADD, q[0], &ev) != 0) e(8);
+		if (epoll_ctl(ep[j % 8], EPOLL_CTL_ADD, q[0], &ev) != 0) e(9);
+		if (epoll_ctl(thr_ep, EPOLL_CTL_DEL, q[0], NULL) != 0) e(10);
+		close(q[0]);
+		close(q[1]);
+		for (i = 0; i < 8; i++)
+			close(ep[i]);
+	}
+
+	thr_stop = 1;
+	for (i = 0; i < 4; i++)
+		if (pthread_join(t[i], NULL) != 0) e(11);
+	if (thr_bad) e(12);
+	close(thr_ep);
+	close(thr_sv[0]);
+	close(thr_sv[1]);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -510,6 +589,7 @@ main(int argc, char **argv)
 	test_fairness_fork();
 	test_nested();
 	test_pwait_pending();
+	test_threads();
 
 	quit();
 	return 0;

@@ -32,6 +32,7 @@ COPTS.test68.c=	-O0
 
 # Some have special libraries
 LDADD.test59=	-lmthread
+LDADD.test98=	-lpthread
 LDADD.test100=	-lpthread
 LDADD.test102=	-lpthread
 LDADD.test111=	-lpthread
