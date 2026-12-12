@@ -39,6 +39,16 @@ static struct vir_region *mmap_region(struct vmproc *vmp, vir_bytes addr,
 {
 	u32_t mfflags = 0;
 	struct vir_region *vr = NULL;
+	unsigned int alignshift;
+	vir_bytes align = 0;
+
+	/* MAP_ALIGNED(n) asks for a start address that is a multiple of 2^n. */
+	alignshift = (vmm_flags & MAP_ALIGNMENT_MASK) >> MAP_ALIGNMENT_SHIFT;
+	if (alignshift != 0) {
+		if (alignshift >= 8 * sizeof(vir_bytes) - 1)
+			return NULL;
+		align = (vir_bytes)1 << alignshift;
+	}
 
 	if(vmm_flags & MAP_LOWER16M) vrflags |= VR_LOWER16MB;
 	if(vmm_flags & MAP_LOWER1M)  vrflags |= VR_LOWER1MB;
@@ -64,12 +74,24 @@ static struct vir_region *mmap_region(struct vmproc *vmp, vir_bytes addr,
 		}
 	}
 
+	if (addr && !(vmm_flags & MAP_FIXED) && align && (addr % align))
+		addr = 0;	/* the hint is not suitably aligned */
+
 	if (addr || (vmm_flags & MAP_FIXED)) {
 		/* An address is given, first try at that address. */
 		vr = map_page_region(vmp, addr, 0, len,
 			vrflags, mfflags, mt);
 		if(!vr && (vmm_flags & MAP_FIXED))
 			return NULL;
+	}
+
+	if (!vr && align > VM_PAGE_SIZE) {
+		/* MAP_ALIGNED(n): the start must be a multiple of 2^n. */
+		vir_bytes v = region_find_aligned_slot(vmp, VM_MMAPBASE,
+			VM_MMAPTOP, len, align);
+		if (v == SLOT_FAIL)
+			return NULL;
+		return map_page_region(vmp, v, 0, len, vrflags, mfflags, mt);
 	}
 
 	if (!vr) {

@@ -1,4 +1,7 @@
-/* test107: mprotect(2), madvise(2), posix_madvise(3), mmap(2) protection. */
+/* test107: mprotect(2), madvise(2), posix_madvise(3), mmap(2) protection;
+ * mmap(MAP_ALIGNED), partial munmap(2) of a very large mapping, and
+ * posix_memalign(3) beyond the page size (subtest 7, Phase 13.6: WebKit).
+ */
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -302,11 +305,79 @@ test107f(void)
 	close(fd[1]);
 }
 
+static void
+test107g(void)
+{
+	char *p, *a;
+	size_t big, al, len;
+	void *v[16];
+	int n, k;
+
+	subtest = 7;
+
+	/* MAP_ALIGNED(n): the start is a multiple of 2^n, also when the hint
+	 * is not.
+	 */
+	for (n = 16; n <= 26; n += 2) {
+		al = (size_t)1 << n;
+		p = mmap(NULL, 3 * pagesz, PROT_READ | PROT_WRITE,
+		    MAP_ANON | MAP_PRIVATE | MAP_ALIGNED(n), -1, 0);
+		if (p == MAP_FAILED) e(1);
+		if ((uintptr_t)p & (al - 1)) e(2);
+		p[0] = 1; p[3 * pagesz - 1] = 2;
+		if (munmap(p, 3 * pagesz) != 0) e(3);
+		p = mmap((void *)(uintptr_t)(al + pagesz), pagesz,
+		    PROT_READ | PROT_WRITE,
+		    MAP_ANON | MAP_PRIVATE | MAP_ALIGNED(n), -1, 0);
+		if (p == MAP_FAILED) e(4);
+		if ((uintptr_t)p & (al - 1)) e(5);
+		if (munmap(p, pagesz) != 0) e(6);
+	}
+
+	/* Unmapping the head, the tail and a middle part of a very large
+	 * lazily allocated mapping (VM once read past its page array and
+	 * crashed).  JavaScriptCore reserves this way.
+	 */
+	big = (sizeof(long) == 8) ? ((size_t)8 << 30) : ((size_t)512 << 20);
+	p = mmap(NULL, big, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	if (p == MAP_FAILED) e(7);
+	p[big / 2] = 'm';
+	a = p + 7 * pagesz;
+	if (munmap(p, 7 * pagesz) != 0) e(8);
+	len = big - 7 * pagesz;
+	if (munmap(a + len - 5 * pagesz, 5 * pagesz) != 0) e(9);
+	len -= 5 * pagesz;
+	if (a[big / 2 - 7 * pagesz] != 'm') e(10);
+	a[0] = 'h'; a[len - 1] = 't';
+	if (munmap(a + pagesz, len / 2) != 0) e(11);
+	if (a[0] != 'h' || a[len - 1] != 't') e(12);
+	if (munmap(a, len) != 0) e(13);
+
+	/* posix_memalign() with alignments above the page size. */
+	for (k = 0; k < 16; k++) {
+		al = (size_t)pagesz << (1 + k % 8);
+		len = 1 + (size_t)k * 5000;
+		if (posix_memalign(&v[k], al, len) != 0) e(14);
+		if ((uintptr_t)v[k] & (al - 1)) e(15);
+		memset(v[k], k, len);
+		free(malloc(100 + k * 300));
+	}
+	for (k = 0; k < 16; k += 2)
+		free(v[k]);
+	for (k = 1; k < 16; k += 2) {
+		len = 1 + (size_t)k * 5000;
+		if (((unsigned char *)v[k])[len - 1] != k) e(16);
+		free(v[k]);
+	}
+	if (posix_memalign(&v[0], 3 * pagesz, 10) != EINVAL) e(17);
+}
+
 int
 main(int argc, char **argv)
 {
 	struct rlimit rl;
-	int i, m = 0x3F;
+	int i, m = 0x7F;
 
 	start(107);
 
@@ -325,6 +396,7 @@ main(int argc, char **argv)
 		if (m & 0x8) test107d();
 		if (m & 0x10) test107e();
 		if (m & 0x20) test107f();
+		if (m & 0x40) test107g();
 	}
 
 	quit();

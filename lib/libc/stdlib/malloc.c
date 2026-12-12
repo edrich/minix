@@ -1294,6 +1294,45 @@ malloc(size_t size)
     return pubrealloc(NULL, size, " in malloc():");
 }
 
+#if defined(__minix)
+/*
+ * Allocate 'size' bytes aligned to 'alignment', a power of two larger than a
+ * page: take a page run with room for the worst-case misalignment and give
+ * the pages before and after the aligned part back.  free_pages() counts a
+ * run up to the next page that is not MALLOC_FOLLOW, so marking the aligned
+ * start and the tail MALLOC_FIRST splits the run in three.
+ */
+static void *
+imalloc_aligned(size_t alignment, size_t size)
+{
+    char *p, *a, *t;
+    size_t len, lead, trail;
+
+    len = pageround(size);
+    if (len < size || len + alignment < len)
+	return NULL;
+    len += alignment - malloc_pagesize;
+
+    if ((p = malloc_pages(len)) == NULL)
+	return NULL;
+
+    a = (char *)(((uintptr_t)p + alignment - 1) & ~(uintptr_t)(alignment - 1));
+    lead = (size_t)(a - p);
+    trail = len - lead - pageround(size);
+
+    page_dir[ptr2idx(a)] = MALLOC_FIRST;
+    if (trail) {
+	t = a + pageround(size);
+	page_dir[ptr2idx(t)] = MALLOC_FIRST;
+	free_pages(t, ptr2idx(t), MALLOC_FIRST);
+    }
+    if (lead)
+	free_pages(p, ptr2idx(p), MALLOC_FIRST);
+
+    return a;
+}
+#endif /* defined(__minix) */
+
 int
 posix_memalign(void **memptr, size_t alignment, size_t size)
 {
@@ -1304,6 +1343,29 @@ posix_memalign(void **memptr, size_t alignment, size_t size)
 	    malloc_init();
 	    malloc_started = 1;
     }
+#if defined(__minix)
+    /* Larger than a page (e.g. WebKit's 16 KB heap blocks): a page run. */
+    if (((alignment - 1) & alignment) == 0 && alignment > malloc_pagesize) {
+	err = errno;
+	_MALLOC_LOCK();
+	if (malloc_active > 0) {
+	    _MALLOC_UNLOCK();
+	    errno = err;
+	    return EINVAL;
+	}
+	malloc_active = 1;
+	malloc_func = " in posix_memalign():";
+	result = imalloc_aligned(alignment, size ? size : 1);
+	UTRACE(NULL, size, result);
+	malloc_active = 0;
+	_MALLOC_UNLOCK();
+	errno = err;
+	if (result == NULL)
+	    return ENOMEM;
+	*memptr = result;
+	return 0;
+    }
+#endif /* defined(__minix) */
     /* Make sure that alignment is a large enough power of 2. */
     if (((alignment - 1) & alignment) != 0 || alignment < sizeof(void *) ||
 	alignment > malloc_pagesize)

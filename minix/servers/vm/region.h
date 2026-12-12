@@ -86,5 +86,8 @@ typedef struct vir_region {
 /* map_page_region_flags */
 #define MF_PREALLOC    0x01
 
+/* region_find_slot() and region_find_aligned_slot(): no free range. */
+#define SLOT_FAIL ((vir_bytes) -1)
+
 #endif
 

@@ -311,7 +311,6 @@ int map_ph_writept(struct vmproc *vmp, struct vir_region *vr,
 	return OK;
 }
 
-#define SLOT_FAIL ((vir_bytes) -1)
 
 /*===========================================================================*
  *				region_find_slot_range			     *
@@ -430,6 +429,28 @@ static vir_bytes region_find_slot(struct vmproc *vmp,
 	}
 
 	return region_find_slot_range(vmp, minv, maxv, length);
+}
+
+/*===========================================================================*
+ *				region_find_aligned_slot		     *
+ *===========================================================================*/
+vir_bytes region_find_aligned_slot(struct vmproc *vmp,
+	vir_bytes minv, vir_bytes maxv, vir_bytes length, vir_bytes align)
+{
+/* Find a free range of 'length' bytes that starts at a multiple of 'align'
+ * (a power of two, at least a page), for mmap(MAP_ALIGNED).  Look for room
+ * for the length plus the worst-case alignment slack, then align inside it.
+ */
+	vir_bytes v, slack = align - VM_PAGE_SIZE;
+
+	assert(align >= VM_PAGE_SIZE && !(align & (align - 1)));
+
+	if(length + slack < length) return SLOT_FAIL;
+
+	if((v = region_find_slot(vmp, minv, maxv, length + slack)) == SLOT_FAIL)
+		return SLOT_FAIL;
+
+	return roundup(v, align);
 }
 
 static unsigned int phys_slot(vir_bytes len)
@@ -1127,7 +1148,11 @@ int map_unmap_region(struct vmproc *vmp, struct vir_region *r,
 		USE(r,
 		r->vaddr += len;);
 
-		remslots = phys_slot(r->length);
+		/* The slots that stay: r->length is still the old length
+		 * here.  (Counting all of them read freeslots entries past
+		 * the end of physblocks; for a large region that is past
+		 * VM's heap, and VM page-faulted.) */
+		remslots = phys_slot(r->length - len);
 
 		region_insert(&vmp->vm_regions_avl, r);
 

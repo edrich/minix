@@ -155,6 +155,8 @@ int slabsane_f(const char *file, int line, void *mem, int bytes);
 
 /* region.c */
 void map_region_init(void);
+vir_bytes region_find_aligned_slot(struct vmproc *vmp, vir_bytes minv,
+	vir_bytes maxv, vir_bytes length, vir_bytes align);
 struct vir_region * map_page_region(struct vmproc *vmp, vir_bytes min,
 	vir_bytes max, vir_bytes length, u32_t flags, int mapflags,
 	mem_type_t *memtype);
