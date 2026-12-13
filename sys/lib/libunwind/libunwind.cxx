@@ -277,6 +277,12 @@ void _Unwind_SetIP(struct _Unwind_Context *context, uintptr_t new_value) {
   unw_proc_info_t info;
   cursor->getInfo(&info);
   cursor->setInfoBasedOnIPRegister(false);
+#ifdef __minix
+  /* The landing pad expects the call's pushed arguments (DW_CFA_GNU_args_size
+   * at the call site) to be gone. */
+  if (info.extra_args)
+    cursor->setSP(cursor->getSP() + info.extra_args);
+#endif
 }
 
 uintptr_t _Unwind_GetRegionStart(struct _Unwind_Context *context) {

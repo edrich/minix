@@ -62,8 +62,18 @@ public:
       if (fUnwindInfoMissing)
         return UNW_STEP_END;
 
+#ifndef __minix
       if (fInfo.extra_args)
         setSP(getSP() + fInfo.extra_args);
+#endif
+      /*
+       * MINIX: not here.  The CFA rules at a call site already count the
+       * outgoing arguments pushed for it (clang and LLVM's i386 code,
+       * gcc's asynchronous tables), so this broke every walk through such a
+       * frame.  The adjustment is for resuming at a landing pad, which
+       * expects them popped: _Unwind_SetIP() makes it, as LLVM's libunwind
+       * and libgcc do.
+       */
       return UNW_STEP_SUCCESS;
     }
     __builtin_unreachable();
