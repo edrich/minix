@@ -1,4 +1,12 @@
 20261213:
+	MINIX 4.0.0: OS_RELEASE is 4.0.0 (uname -r, kern.osrelease) and
+	OS_REV 400000000 (kern.osrevision).  Binary packages record the
+	release they were built for (OS_VERSION in +BUILD_INFO); pkg_add
+	only warns about packages built for 3.4.0.  The image now comes with
+	mpkg, the minix-ports package manager (see etc/motd); it fetches
+	packages for the running release (uname -r).  Boot menus say MINIX 4.
+
+20261213:
 	ELF thread-local storage (__thread, TLS variant II) on amd64 for
 	dynamically linked programs: ld.elf_so allocates the static TLS
 	block of the program and its libraries and sets the %fs base of

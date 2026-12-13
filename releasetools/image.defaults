@@ -15,6 +15,9 @@
 : ${PACKAGE_DIR=}
 : ${PKG_INFO=pkg_info}
 : ${BUNDLE_PACKAGES=}
+# Installed into /usr/pkg of hd images: mpkg, the minix-ports package
+# manager, when ../minix-ports has built its package.  Empty: none.
+: ${PREINSTALL_PACKAGES=$(ls ../minix-ports/build/${ARCH}/packages/All/mpkg-[0-9]*.tgz 2>/dev/null | tail -1)}
 
 : ${BUNDLE_SETS=0}
 

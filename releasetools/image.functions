@@ -358,6 +358,81 @@ create_ramdisk_image()
 }
 
 #
+# Preinstall binary packages (pkgsrc format, @cwd /usr/pkg) as pkg_add
+# would: their files under /usr/pkg and their metadata in pkg_install's
+# database, /usr/pkg/var/db/pkg/<name>.  No install scripts are run and
+# dependencies are not added: meant for self-contained packages (mpkg).
+#
+# $1 : package files
+preinstall_packages()
+{
+	[ -n "$1" ] || { echo " * PREINSTALL_PACKAGES empty, none"; return 0; }
+	tmp=${WORK_DIR}/preinstall.tmp
+	dirs=${WORK_DIR}/preinstall.dirs
+	files=${WORK_DIR}/preinstall.files
+	: > $dirs
+	: > $files
+	for pkg in $1
+	do
+		[ -f "$pkg" ] || { echo "Error: no package $pkg"; exit 1; }
+		pkg=$(cd "$(dirname "$pkg")" && pwd)/$(basename "$pkg")
+		rm -rf $tmp
+		mkdir -p $tmp
+		(cd $tmp && ${CROSS_TOOLS}/nbpax -rz -f "$pkg")
+		name=$(sed -n 's/^@name //p' $tmp/+CONTENTS)
+		[ -n "$name" ] || { echo "Error: $pkg: no @name"; exit 1; }
+		if grep '^@cwd ' $tmp/+CONTENTS | grep -qv '^@cwd /usr/pkg$' ||
+		    grep -q '^@pkgdep ' $tmp/+CONTENTS || [ -f $tmp/+INSTALL ]
+		then
+			echo "Error: $pkg: not self-contained in /usr/pkg"; exit 1
+		fi
+		echo " * $name"
+		db=usr/pkg/var/db/pkg/$name
+		mkdir -p ${ROOT_DIR}/$db
+		echo "$db" >> $dirs
+		for m in $tmp/+*
+		do
+			cp $m ${ROOT_DIR}/$db/
+			echo "./$db/${m##*/} type=file uid=0 gid=0 mode=0644 size=$(wc -c < $m)" >> $files
+		done
+		grep -v '^@' $tmp/+CONTENTS | while read f
+		do
+			d=usr/pkg/$f
+			p=${d%/*}
+			while [ "$p" != usr/pkg ]; do echo "$p"; p=${p%/*}; done >> $dirs
+			mkdir -p ${ROOT_DIR}/${d%/*}
+			rm -f ${ROOT_DIR}/$d
+			if [ -h $tmp/$f ]
+			then
+				ln -s "$(readlink $tmp/$f)" ${ROOT_DIR}/$d
+				echo "./$d type=link uid=0 gid=0 mode=0755 link=$(readlink $tmp/$f)" >> $files
+			else
+				cp $tmp/$f ${ROOT_DIR}/$d
+				mode=0644; [ -x $tmp/$f ] && mode=0755
+				echo "./$d type=file uid=0 gid=0 mode=$mode size=$(wc -c < $tmp/$f)" >> $files
+			fi
+		done
+		sed -n 's,^@pkgdir ,usr/pkg/,p' $tmp/+CONTENTS >> $dirs
+	done
+	rm -rf $tmp
+	for d in usr/pkg/var usr/pkg/var/db usr/pkg/var/db/pkg
+	do
+		echo "$d" >> $dirs
+	done
+	# with their parents; parents before children; the sets list some
+	while read d
+	do
+		while [ "$d" != usr/pkg ] && [ -n "$d" ]; do echo "$d"; d=${d%/*}; done
+	done < $dirs | sort -u | while read d
+	do
+		mkdir -p ${ROOT_DIR}/$d
+		add_dir_spec "$d" extra.preinstall
+	done
+	cat $files >> ${WORK_DIR}/extra.preinstall
+	rm -f $dirs $files
+}
+
+#
 # Bundle packages (won't preinstall them)
 #
 # $1 : packages to bundle
@@ -442,6 +517,7 @@ usage()
 	echo "  BUILDVARS             Extra options passed to build.sh (default: none)"
 	echo ""
 	echo "  PACKAGE_DIR           Path to packages to bundle (default: none)"
+	echo "  PREINSTALL_PACKAGES   Packages installed into /usr/pkg (hd image; default: mpkg from ../minix-ports, if built)"
 	echo "  BUNDLE_PACKAGES       List of packages to bundle (default: none)"
 	echo "  PKG_INFO              Path to 'pkg_info' for bundling (default: pkg_info)"
 	echo ""
