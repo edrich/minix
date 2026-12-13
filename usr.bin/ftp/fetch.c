@@ -930,6 +930,15 @@ fetch_url(const char *url, const char *proxyenv, char *proxyauth, char *wwwauth)
 			alarmtimer(quit_time ? quit_time : 60);
 			len = fetch_getline(fin, buf, sizeof(buf), &errormsg);
 			alarmtimer(0);
+#ifdef __minix
+			/*
+			 * A header line too long for buf (GitHub's 4 KB
+			 * Content-Security-Policy): fetch_getline() has read
+			 * past it; none of the headers used here is that long.
+			 */
+			if (len == -3)
+				continue;
+#endif
 			if (len < 0) {
 				if (*errormsg == '\n')
 					errormsg++;
