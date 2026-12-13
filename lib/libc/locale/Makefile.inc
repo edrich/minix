@@ -10,6 +10,9 @@ SRCS+=	setlocale.c __mb_cur_max.c \
 	generic_lc_all.c dummy_lc_collate.c \
 	wcstol.c wcstoll.c wcstoimax.c wcstoul.c wcstoull.c wcstoumax.c \
 	wcstod.c wcstof.c wcstold.c wcscoll.c wcsxfrm.c wcsftime.c
+.if defined(__MINIX)
+SRCS+=	uselocale.c
+.endif # defined(__MINIX)
 
 # citrus multibyte locale support
 # we have quirk for libc.a - see the last part of lib/libc/Makefile

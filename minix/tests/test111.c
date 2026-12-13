@@ -4,7 +4,8 @@
  * many threads, fork from a threaded process while another thread holds
  * the malloc lock, dlopen from several threads, semaphores, C11 threads,
  * cancellation and pthread_kill; sigwait(3), sigwaitinfo(2) and
- * sigtimedwait(2), also from a dedicated signal thread.
+ * sigtimedwait(2), also from a dedicated signal thread; per-thread locales
+ * (uselocale(3)).
  *
  * Every subtest runs under an alarm: a hang ends the test with SIGALRM.
  */
@@ -15,6 +16,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <locale.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
@@ -784,11 +786,93 @@ test111i(void)
 	alarm(0);
 }
 
+/* ---- j: uselocale --------------------------------------------------------- */
+
+#define DE_J	"de_DE.ISO8859-1"	/* decimal comma */
+
+static locale_t loc_j;
+static volatile int bad_j;
+
+static int
+point_j(void)
+{
+	/* The decimal point that the thread's printf uses: '.' or ','. */
+	char buf[16];
+
+	snprintf(buf, sizeof(buf), "%.1f", 1.5);
+	return (strlen(buf) == 3 && buf[0] == '1' && buf[2] == '5') ? buf[1] : 0;
+}
+
+static void *
+locthread_j(void *arg)
+{
+	int i, own = (int)(intptr_t)arg, want;
+
+	/* A new thread starts in the global locale. */
+	if (uselocale((locale_t)0) != LC_GLOBAL_LOCALE || point_j() != '.')
+		bad_j = 1;
+	if (own && uselocale(loc_j) != LC_GLOBAL_LOCALE)
+		bad_j = 2;
+	want = own ? ',' : '.';
+	for (i = 0; i < 2000 && !bad_j; i++) {
+		if (point_j() != want)
+			bad_j = 3;
+		if (strtod(own ? "2,5" : "2.5", NULL) != 2.5)
+			bad_j = 4;
+		if (*localeconv()->decimal_point != want)
+			bad_j = 5;
+		if (i % 64 == 0)
+			sched_yield();
+	}
+	return NULL;
+}
+
+static void
+test111j(void)
+{
+	pthread_t t[4];
+	int i;
+
+	subtest = 10;
+	alarm(TIMEOUT);
+
+	if (setlocale(LC_NUMERIC, "C") == NULL) e(1);
+	if ((loc_j = newlocale(LC_NUMERIC_MASK, DE_J, (locale_t)0)) == NULL)
+		e(2);
+
+	/* The calling thread. */
+	if (uselocale((locale_t)0) != LC_GLOBAL_LOCALE) e(3);
+	if (uselocale(loc_j) != LC_GLOBAL_LOCALE) e(4);
+	if (uselocale((locale_t)0) != loc_j) e(5);
+	if (point_j() != ',') e(6);
+	if (strtod("2,5", NULL) != 2.5) e(7);
+	if (strcmp(setlocale(LC_NUMERIC, NULL), "C") != 0) e(8);
+
+	/* Threads, two in the locale and two in the global one, at once;
+	 * this thread stays in its own.
+	 */
+	bad_j = 0;
+	for (i = 0; i < 4; i++)
+		xcreate(&t[i], locthread_j, (void *)(intptr_t)(i & 1));
+	for (i = 0; i < 4; i++)
+		(void)xjoin(t[i]);
+	if (bad_j) e(10 + bad_j);
+	if (point_j() != ',') e(9);
+
+	/* Back to the global locale. */
+	if (uselocale(LC_GLOBAL_LOCALE) != loc_j) e(20);
+	if (uselocale((locale_t)0) != LC_GLOBAL_LOCALE) e(21);
+	if (point_j() != '.') e(22);
+	freelocale(loc_j);
+
+	alarm(0);
+}
+
 int
 main(int argc, char **argv)
 {
 	struct rlimit rl;
-	int i, m = 0x1FF;
+	int i, m = 0x3FF;
 
 	start(111);
 
@@ -808,6 +892,7 @@ main(int argc, char **argv)
 		if (m & 0x40) test111g();
 		if (m & 0x80) test111h();
 		if (m & 0x100) test111i();
+		if (m & 0x200) test111j();
 	}
 
 	quit();

@@ -85,14 +85,35 @@ int _setlocale_cache(locale_t, struct _locale_cache_t *);
 __END_DECLS
 
 #ifdef _LIBC
+#ifdef __minix
+extern struct _locale	_lc_global_locale;	/* see global_locale.c */
+#else
 extern __dso_protected struct _locale	_lc_global_locale;
+#endif
 extern __dso_hidden const struct _locale_cache_t _C_cache;
 
+#ifdef __minix
+/* uselocale(3): no thread uses a locale of its own until the first call;
+ * then the thread's locale is thread-specific data (uselocale.c).  Not TLS:
+ * MINIX libc has no static TLS for statically linked programs.
+ */
+extern __dso_hidden volatile int _lc_uselocale_used;
+__dso_hidden struct _locale *_lc_thread_locale(void);
+
+static __inline struct _locale *
+_current_locale(void)
+{
+	if (__predict_true(_lc_uselocale_used == 0))
+		return &_lc_global_locale;
+	return _lc_thread_locale();
+}
+#else
 static __inline struct _locale *
 _current_locale(void)
 {
 	return &_lc_global_locale;
 }
+#endif
 #endif
 
 extern size_t __mb_len_max_runtime;

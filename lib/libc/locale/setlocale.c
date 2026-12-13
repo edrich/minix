@@ -177,7 +177,11 @@ __setlocale(int category, const char *name)
 	cache = malloc(sizeof(*cache));
 	if (cache == NULL)
 		return NULL;
+#ifdef __minix
+	loc = &_lc_global_locale;	/* not a uselocale(3) one */
+#else
 	loc = _current_locale();
+#endif
 	result = (*sl)(name, loc);
 	_setlocale_cache(loc, cache);
 	return __UNCONST(result);

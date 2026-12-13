@@ -143,7 +143,18 @@ __dso_hidden const struct _locale_cache_t _C_cache = {
     .numeric_name = _lc_C_locale_name,
 };
 
+/*
+ * MINIX: not protected.  LC_GLOBAL_LOCALE and LC_C_LOCALE are their
+ * addresses: a non-PIC program has copies of them (copy relocations), and
+ * libc must use those, or uselocale(LC_GLOBAL_LOCALE),
+ * duplocale(LC_GLOBAL_LOCALE) and freelocale(LC_C_LOCALE) do not recognize
+ * them (modern linkers refuse copy relocations of protected data).
+ */
+#ifdef __minix
+struct _locale _lc_global_locale = {
+#else
 __dso_protected struct _locale _lc_global_locale = {
+#endif
     .cache = &_C_cache,
     .query = { _C_LOCALE },
     .part_name = {
@@ -171,7 +182,11 @@ __dso_protected struct _locale _lc_global_locale = {
     },
 };
 
+#ifdef __minix
+const struct _locale _lc_C_locale = {
+#else
 __dso_protected const struct _locale _lc_C_locale = {
+#endif
     .cache = &_C_cache,
     .query = { _C_LOCALE },
     .part_name = {

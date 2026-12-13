@@ -105,8 +105,13 @@ locale_t	duplocale(locale_t);
 void		freelocale(locale_t);
 struct lconv	*localeconv_l(locale_t);
 locale_t	newlocale(int, const char *, locale_t);
+#ifdef __minix
+locale_t	uselocale(locale_t);
+#endif
 
 #ifndef _LIBC
+extern struct _locale	_lc_global_locale;
+#elif defined(__minix)
 extern struct _locale	_lc_global_locale;
 #else
 extern __dso_protected struct _locale	_lc_global_locale;
@@ -116,6 +121,8 @@ extern __dso_protected struct _locale	_lc_global_locale;
 
 #if defined(_NETBSD_SOURCE)
 #  ifndef _LIBC
+extern const struct _locale _lc_C_locale;
+#  elif defined(__minix)
 extern const struct _locale _lc_C_locale;
 #  else
 extern __dso_protected const struct _locale _lc_C_locale;
