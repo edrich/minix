@@ -112,6 +112,14 @@ static void pagefault( struct proc *pr,
 		return;
 	}
 
+	/* Should VM find the fault fatal, it says so with sys_kill(SIGSEGV);
+	 * the signal handler gets these details (siginfo_t).
+	 */
+	pr->p_fault.sig = 0;
+	pr->p_fault.trapno = PAGE_FAULT_VECTOR;
+	pr->p_fault.err = frame->errcode;
+	pr->p_fault.addr = pagefaultcr2;
+
 	/* Don't schedule this process until pagefault is handled. */
 	RTS_SET(pr, RTS_PAGEFAULT);
 
@@ -273,6 +281,10 @@ void exception_handler(int is_nested, struct exception_frame * frame)
 	}
 
 #endif
+	saved_proc->p_fault.sig = ep->signum;
+	saved_proc->p_fault.trapno = frame->vector;
+	saved_proc->p_fault.err = frame->errcode;
+	saved_proc->p_fault.addr = frame->eip;
 	cause_sig(proc_nr(saved_proc), ep->signum);
 	return;
   }

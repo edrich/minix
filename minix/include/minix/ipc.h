@@ -575,6 +575,25 @@ typedef struct {
 _ASSERT_MSG_SIZE(mess_lc_pm_sig);
 
 typedef struct {
+	vir_bytes sp;		/* sigaltstack(2): the new stack's base, */
+	vir_bytes size;		/* size */
+	int flags;		/* and flags (0 or SS_DISABLE) */
+	int set;		/* nonzero: change the stack */
+
+	uint8_t padding[40];
+} mess_lc_pm_sigaltstack;
+_ASSERT_MSG_SIZE(mess_lc_pm_sigaltstack);
+
+typedef struct {
+	vir_bytes sp;		/* sigaltstack(2): the old stack's base, */
+	vir_bytes size;		/* size */
+	int flags;		/* and flags (0 or SS_DISABLE) */
+
+	uint8_t padding[44];
+} mess_pm_lc_sigaltstack;
+_ASSERT_MSG_SIZE(mess_pm_lc_sigaltstack);
+
+typedef struct {
 	int how;
 	vir_bytes ctx;
 	sigset_t set;
@@ -888,8 +907,10 @@ typedef struct {
 	int fd;
 	vir_bytes addr;		/* struct sockaddr * */
 	unsigned int addr_len;	/* socklen_t */
+	int flags;		/* VFS_ACCEPT: accept4() SOCK_* flags... */
+	int with_flags;		/* ... if set (accept() inherits instead) */
 
-	uint8_t padding[44];
+	uint8_t padding[36];
 } mess_lc_vfs_sockaddr;
 _ASSERT_MSG_SIZE(mess_lc_vfs_sockaddr);
 
@@ -2524,6 +2545,7 @@ typedef struct noxfer_message {
 		mess_lc_pm_setgid	m_lc_pm_setgid;
 		mess_lc_pm_setuid	m_lc_pm_setuid;
 		mess_lc_pm_sig		m_lc_pm_sig;
+		mess_lc_pm_sigaltstack	m_lc_pm_sigaltstack;
 		mess_lc_pm_sigset	m_lc_pm_sigset;
 		mess_lc_pm_sigwait	m_lc_pm_sigwait;
 		mess_lc_pm_sprof	m_lc_pm_sprof;
@@ -2661,6 +2683,7 @@ typedef struct noxfer_message {
 		mess_pm_lc_getuid	m_pm_lc_getuid;
 		mess_pm_lc_ptrace	m_pm_lc_ptrace;
 		mess_pm_lc_sigset	m_pm_lc_sigset;
+		mess_pm_lc_sigaltstack	m_pm_lc_sigaltstack;
 		mess_pm_lc_time		m_pm_lc_time;
 		mess_pm_lc_wait4	m_pm_lc_wait4;
 		mess_pm_lexec_exec_new	m_pm_lexec_exec_new;

@@ -101,6 +101,7 @@ int do_fork(struct proc * caller, message * m_ptr)
   rpc->p_endpoint = _ENDPOINT(gen, rpc->p_nr);	/* new endpoint of slot */
 
   rpc->p_reg.retreg = 0;	/* child sees pid = 0 to know it is child */
+  rpc->p_fault.sig = 0;		/* the parent's faults are its own */
   rpc->p_user_time = 0;		/* set all the accounting times to 0 */
   rpc->p_sys_time = 0;
 

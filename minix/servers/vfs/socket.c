@@ -375,6 +375,20 @@ do_accept(void)
 	if ((r = check_sock_fds(1)) != OK)
 		return r;
 
+	/*
+	 * accept4(2) gives the new socket's flags; accept(2) makes it inherit
+	 * the listening socket's (as BSD does).  Kept with the blocking state
+	 * for resume_accept(), before the call can suspend.
+	 */
+	if (job_m_in.m_lc_vfs_sockaddr.with_flags) {
+		if (job_m_in.m_lc_vfs_sockaddr.flags &
+		    ~(SOCK_CLOEXEC | SOCK_NONBLOCK | SOCK_NOSIGPIPE))
+			return EINVAL;
+		fp->fp_sdev.accflags =
+		    get_sock_flags(job_m_in.m_lc_vfs_sockaddr.flags);
+	} else
+		fp->fp_sdev.accflags = -1;
+
 	return sdev_accept(dev, job_m_in.m_lc_vfs_sockaddr.addr,
 	    job_m_in.m_lc_vfs_sockaddr.addr_len, flags, fd);
 }
@@ -456,7 +470,10 @@ resume_accept(struct fproc * rfp, int status, dev_t dev, unsigned int addr_len,
 	 * no way to prevent this except by preallocating all objects for the
 	 * duration of the accept call, which is not exactly great either.
 	 */
-	flags &= O_CLOEXEC | O_NONBLOCK | O_NOSIGPIPE;
+	if (rfp->fp_sdev.accflags != -1)
+		flags = rfp->fp_sdev.accflags;		/* accept4(2) */
+	else
+		flags &= O_CLOEXEC | O_NONBLOCK | O_NOSIGPIPE;
 
 	if ((r = make_sock_fd(dev, flags)) < 0) {
 		(void)sdev_close(dev, FALSE /*may_suspend*/);

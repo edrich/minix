@@ -31,6 +31,13 @@ int do_kill(struct proc * caller, message * m_ptr)
   if (sig_nr >= _NSIG) return(EINVAL);
   if (iskerneln(proc_nr)) return(EPERM);
 
+  /* VM kills a process whose page fault it cannot resolve: the signal comes
+   * from that fault (see pagefault()).
+   */
+  if (caller->p_endpoint == VM_PROC_NR && sig_nr == SIGSEGV &&
+      RTS_ISSET(proc_addr(proc_nr), RTS_PAGEFAULT))
+	proc_addr(proc_nr)->p_fault.sig = SIGSEGV;
+
   /* Set pending signal to be processed by the signal manager. */
   cause_sig(proc_nr, sig_nr);
 

@@ -102,6 +102,7 @@ struct sigcontext {
 	int trap_style;		/* KTS_* method of entering kernel */
 	int sc_flags;			/* MF_FPU_INITIALIZED if fpu state valid */
 #define SC_MAGIC 0xc0ffee1
+#define SC_UCONTEXT 0x10000000	/* sc_flags: in a struct sigframe_sigcontext_siginfo */
 	int sc_magic;
 #endif /* defined(_LIBMINC) || ! defined(_STANDALONE) */
 };

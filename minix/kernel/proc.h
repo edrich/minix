@@ -123,6 +123,18 @@ struct proc {
 	 */
   } p_vmrequest;
 
+  /* The fault behind the last signal raised by a CPU exception, for the
+   * siginfo_t of SA_SIGINFO handlers.  Set by the exception handler; for
+   * page faults, pagefault() fills in the details and VM's sys_kill(SIGSEGV)
+   * of the faulting process sets 'sig'.  sys_sigsend consumes it.
+   */
+  struct {
+	int sig;		/* the signal the fault raised, or 0 */
+	int trapno;		/* CPU exception vector */
+	int err;		/* the exception's error code */
+	vir_bytes addr;		/* faulting address, or the pc for traps */
+  } p_fault;
+
   int p_found;	/* consistency checking variables */
   int p_magic;		/* check validity of proc pointers */
 

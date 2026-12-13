@@ -3,6 +3,7 @@
 #include <lib.h>
 
 #include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,11 +27,13 @@ static int _uds_accept(int sock, struct sockaddr *__restrict address,
 	socklen_t *__restrict address_len);
 
 /*
- * Accept a connection on a listening socket, creating a new socket.
+ * Accept a connection on a listening socket, creating a new socket.  With
+ * 'with_flags', the new socket gets the SOCK_* 'flags' (accept4(2));
+ * otherwise it inherits the flags of the listening socket, as on BSD.
  */
 static int
 __accept(int fd, struct sockaddr * __restrict address,
-	socklen_t * __restrict address_len)
+	socklen_t * __restrict address_len, int flags, int with_flags)
 {
 	message m;
 	int r;
@@ -44,6 +47,8 @@ __accept(int fd, struct sockaddr * __restrict address,
 	m.m_lc_vfs_sockaddr.fd = fd;
 	m.m_lc_vfs_sockaddr.addr = (vir_bytes)address;
 	m.m_lc_vfs_sockaddr.addr_len = (address != NULL) ? *address_len : 0;
+	m.m_lc_vfs_sockaddr.flags = flags;
+	m.m_lc_vfs_sockaddr.with_flags = with_flags;
 
 	if ((r = _syscall(VFS_PROC_NR, VFS_ACCEPT, &m)) < 0)
 		return -1;
@@ -59,7 +64,7 @@ int accept(int sock, struct sockaddr *__restrict address,
 	int r;
 	nwio_udpopt_t udpopt;
 
-	r = __accept(sock, address, address_len);
+	r = __accept(sock, address, address_len, 0, 0);
 	if (r != -1 || (errno != ENOTSOCK && errno != ENOSYS))
 		return r;
 
@@ -159,4 +164,66 @@ static int _uds_accept(int sock, struct sockaddr *__restrict address,
 	}
 
 	return s1;
+}
+
+/*
+ * accept4(2): accept() with SOCK_CLOEXEC, SOCK_NONBLOCK and SOCK_NOSIGPIPE
+ * for the new socket.
+ */
+int
+accept4(int sock, struct sockaddr * __restrict address,
+	socklen_t * __restrict address_len, int flags)
+{
+	int r, fl;
+
+	if (flags & ~(SOCK_CLOEXEC | SOCK_NONBLOCK | SOCK_NOSIGPIPE)) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	r = __accept(sock, address, address_len, flags, 1);
+	if (r != -1 || (errno != ENOTSOCK && errno != ENOSYS))
+		return r;
+
+	/* The old socket interfaces: set the flags afterwards. */
+	if ((r = accept(sock, address, address_len)) == -1)
+		return -1;
+	fl = fcntl(r, F_GETFL);
+	if (fl != -1)
+		fl = fcntl(r, F_SETFL, (flags & SOCK_NONBLOCK) ?
+		    (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+	if (fl != -1)
+		fl = fcntl(r, F_SETFD, (flags & SOCK_CLOEXEC) ? FD_CLOEXEC : 0);
+	if (fl == -1) {
+		fl = errno;
+		close(r);
+		errno = fl;
+		return -1;
+	}
+	return r;
+}
+
+/*
+ * paccept(2): accept4() with the signal mask 'sigmask' while it waits.
+ * MINIX cannot change the mask and wait atomically: a signal that 'sigmask'
+ * blocks may still interrupt the call just before or after it waits.
+ */
+int
+paccept(int sock, struct sockaddr * __restrict address,
+	socklen_t * __restrict address_len, const sigset_t * __restrict sigmask,
+	int flags)
+{
+	sigset_t omask;
+	int r, e;
+
+	if (sigmask == NULL)
+		return accept4(sock, address, address_len, flags);
+
+	if (sigprocmask(SIG_SETMASK, sigmask, &omask) == -1)
+		return -1;
+	r = accept4(sock, address, address_len, flags);
+	e = errno;
+	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
+	errno = e;
+	return r;
 }

@@ -274,8 +274,10 @@ void exec_restart(struct mproc *rmp, int result, vir_bytes pc, vir_bytes sp,
 	}
 
 	/* Fix 'mproc' fields, tell kernel that exec is done, reset caught
-	 * sigs.
+	 * sigs and the alternate signal stack.
 	 */
+	rmp->mp_ss_sp = 0;
+	rmp->mp_ss_size = 0;
 	for (sn = 1; sn < _NSIG; sn++) {
 		if (sigismember(&rmp->mp_catch, sn)) {
 			sigdelset(&rmp->mp_catch, sn);

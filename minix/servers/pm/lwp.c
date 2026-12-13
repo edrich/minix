@@ -538,6 +538,8 @@ int do_lwp_create(void)
   procs_in_use++;
   *rmt = *rml;				/* credentials, nice, name, actions */
   rmt->mp_sigact = rml->mp_sigact;	/* shared with the process */
+  rmt->mp_ss_sp = 0;			/* no alternate signal stack */
+  rmt->mp_ss_size = 0;
   rmt->mp_flags = IN_USE | LWP;
   if (flags & LWP_DETACHED)
 	rmt->mp_flags |= DETACHED_LWP;
@@ -1263,6 +1265,7 @@ int lwp_call(int call_nr)
   case PM_GETMCONTEXT: case PM_SETMCONTEXT:
   case PM_SIGPROCMASK: case PM_SIGSUSPEND: case PM_SIGRETURN:
   case PM_SIGTIMEDWAIT:		/* the thread's and the process's signals */
+  case PM_SIGALTSTACK:		/* the thread's own stack */
   case PM_SIGACTION:		/* shared actions; lwp_sync_sigstate() */
   case PM_WAIT4:
   case PM_EXEC:			/* runs on the first thread's slot */

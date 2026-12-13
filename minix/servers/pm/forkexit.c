@@ -104,6 +104,8 @@ fork_proc(struct mproc *rmp, struct mproc *src)
   rmc->mp_forker = src->mp_endpoint;	/* answered when VFS is done */
   rmc->mp_lwp_caller = NONE;
   rmc->mp_sigmask = src->mp_sigmask;	/* the calling thread's */
+  rmc->mp_ss_sp = src->mp_ss_sp;	/* and its alternate signal stack */
+  rmc->mp_ss_size = src->mp_ss_size;
   rmc->mp_private = src->mp_private;
   /* POSIX: the child starts with no pending signals. */
   (void) sigemptyset(&rmc->mp_sigpending);

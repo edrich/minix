@@ -6,6 +6,7 @@
  *
  * The entry points into this file are:
  *   do_sigaction:	perform the SIGACTION system call
+ *   do_sigaltstack:	perform the SIGALTSTACK system call
  *   do_sigpending:	perform the SIGPENDING system call
  *   do_sigprocmask:	perform the SIGPROCMASK system call
  *   do_sigreturn:	perform the SIGRETURN system call
@@ -82,6 +83,45 @@ int do_sigaction(void)
   mp->mp_sigact[sig_nr].sa_flags = svec.sa_flags;
   mp->mp_sigreturn = m_in.m_lc_pm_sig.ret;
   lwp_sync_sigstate(mp);	/* the process's threads (Phase 13) */
+  return(OK);
+}
+
+/*===========================================================================*
+ *				do_sigaltstack				     *
+ *===========================================================================*/
+int do_sigaltstack(void)
+{
+/* sigaltstack(2): report the calling thread's alternate signal stack, and
+ * change it if asked.  The C library refuses to change it while the thread
+ * runs on it (EPERM): PM does not know the stack pointer.
+ */
+  vir_bytes sp, size;
+  int flags;
+
+  mp->mp_reply.m_pm_lc_sigaltstack.sp = mp->mp_ss_sp;
+  mp->mp_reply.m_pm_lc_sigaltstack.size = mp->mp_ss_size;
+  mp->mp_reply.m_pm_lc_sigaltstack.flags =
+	(mp->mp_ss_size == 0) ? SS_DISABLE : 0;
+
+  if (!m_in.m_lc_pm_sigaltstack.set)
+	return(OK);
+
+  sp = m_in.m_lc_pm_sigaltstack.sp;
+  size = m_in.m_lc_pm_sigaltstack.size;
+  flags = m_in.m_lc_pm_sigaltstack.flags;
+  if (flags & ~SS_DISABLE)
+	return(EINVAL);
+  if (flags & SS_DISABLE) {
+	mp->mp_ss_sp = 0;
+	mp->mp_ss_size = 0;
+	return(OK);
+  }
+  if (size < MINSIGSTKSZ)
+	return(ENOMEM);
+  if (sp + size < sp)
+	return(EINVAL);
+  mp->mp_ss_sp = sp;
+  mp->mp_ss_size = size;
   return(OK);
 }
 
@@ -872,6 +912,10 @@ sig_send(
   sigmsg.sm_sighandler =
 	(vir_bytes) rmp->mp_sigact[signo].sa_handler;
   sigmsg.sm_sigreturn = rmp->mp_sigreturn;
+  sigmsg.sm_flags = sigflags & (SA_SIGINFO | SA_ONSTACK);
+  sigmsg.sm_ss_sp = rmp->mp_ss_sp;
+  sigmsg.sm_ss_size = rmp->mp_ss_size;
+  sigmsg.sm_ss_flags = (rmp->mp_ss_size == 0) ? SS_DISABLE : 0;
   for (i = 1; i < _NSIG; i++) {
 	if (sigismember(&rmp->mp_sigact[signo].sa_mask, i))
 		sigaddset(&rmp->mp_sigmask, i);

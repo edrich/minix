@@ -139,6 +139,19 @@ struct sigframe_sigcontext {
 	int	sf_code;		/* "code" argument for handler */
 	struct	sigcontext sf_sc;	/* actual saved context */
 };
+
+/*
+ * The frame of a handler installed with SA_SIGINFO: the usual one, whose
+ * sf_sc sigreturn(2) restores, followed by the siginfo_t and ucontext_t
+ * the handler gets.  The kernel marks sf_sc with SC_UCONTEXT; libc's
+ * sigreturn then copies the ucontext_t, which the handler may have
+ * changed, back into sf_sc first.
+ */
+struct sigframe_sigcontext_siginfo {
+	struct	sigframe_sigcontext sf;
+	siginfo_t sf_si;		/* "info" argument for handler */
+	ucontext_t sf_uc;		/* "context" argument for handler */
+};
 #endif /* defined(__minix) */
 
 #ifdef _KERNEL

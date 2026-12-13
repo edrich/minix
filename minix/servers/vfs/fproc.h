@@ -84,6 +84,8 @@ EXTERN struct fproc {
 			int fd;		/* listener file descr. (VFS_ACCEPT) */
 			vir_bytes buf;	/* user buffer address (VFS_RECVMSG) */
 		} aux;			/* call-specific auxiliary data */
+		int accflags;		/* VFS_ACCEPT: O_ flags of the new fd,
+					 * or -1: those of the listener */
 	} u_sdev;
   } fp_u;
 

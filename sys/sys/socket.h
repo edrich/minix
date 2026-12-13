@@ -642,6 +642,9 @@ int	getsockopt(int, int, int, void *__restrict, socklen_t * __restrict);
 int	listen(int, int);
 int	paccept(int, struct sockaddr * __restrict, socklen_t * __restrict,
 	const sigset_t * __restrict, int);
+#if defined(__minix) && defined(_NETBSD_SOURCE)
+int	accept4(int, struct sockaddr * __restrict, socklen_t * __restrict, int);
+#endif
 ssize_t	recv(int, void *, size_t, int);
 ssize_t	recvfrom(int, void *__restrict, size_t, int,
 	    struct sockaddr * __restrict, socklen_t * __restrict);
