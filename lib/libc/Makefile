@@ -105,6 +105,8 @@ SUBDIR+= pkgconfig
 .include "${.CURDIR}/time/Makefile.inc"
 .if defined(__MINIX)
 .include "${NETBSDSRCDIR}/minix/lib/libc/sys/Makefile.inc"
+# _rtld_tls_allocate() for static programs (libpthread; amd64 TLS).
+.include "${.CURDIR}/tls/Makefile.inc"
 .else
 .if ${RUMPRUN} != "yes"
 .include "${.CURDIR}/tls/Makefile.inc"

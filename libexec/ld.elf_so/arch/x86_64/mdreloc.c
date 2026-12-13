@@ -211,7 +211,7 @@ _rtld_relocate_nonplt_objects(Obj_Entry *obj)
 			    (void *)*where64));
        			break;
 
-#if !defined(__minix) /* no TLS support, see <machine/types.h> */
+#if defined(__HAVE_TLS_VARIANT_II) /* MINIX: amd64 has TLS since 2026-12-13 */
 		case R_TYPE(TPOFF64):
 			def = _rtld_find_symdef(symnum, obj, &defobj, false);
 			if (def == NULL)
@@ -256,7 +256,7 @@ _rtld_relocate_nonplt_objects(Obj_Entry *obj)
 
 			break;
 
-#endif /* !defined(__minix) */
+#endif /* __HAVE_TLS_VARIANT_II */
 
 		case R_TYPE(COPY):
 			rdbg(("COPY"));

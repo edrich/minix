@@ -95,7 +95,7 @@ _rtld_map_object(const char *path, int fd, const struct stat *sb)
 #endif
 	Elf_Addr	 phdr_vaddr;
 	size_t		 phdr_memsz;
-#if defined(__minix) && (defined(__HAVE_TLS_VARIANT_I) || defined(__HAVE_TLS_VARIANT_II))
+#if !defined(__minix)
 	caddr_t		 gap_addr;
 	size_t		 gap_size;
 #endif /* defined(__minix) */
@@ -389,7 +389,16 @@ _rtld_map_object(const char *path, int fd, const struct stat *sb)
 
 #if defined(__HAVE_TLS_VARIANT_I) || defined(__HAVE_TLS_VARIANT_II)
 	if (phtls != NULL)
+#if defined(__minix)
+		/*
+		 * Relative to the lowest segment: on MINIX rtld also maps the
+		 * main program (ET_EXEC, base_vaddr 0x400000 on amd64), not
+		 * only shared objects (base_vaddr 0).
+		 */
+		obj->tlsinit = mapbase + (tls_vaddr - base_vaddr);
+#else
 		obj->tlsinit = mapbase + tls_vaddr;
+#endif
 #endif
 
 	obj->mapbase = mapbase;

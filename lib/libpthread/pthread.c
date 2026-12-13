@@ -1430,6 +1430,20 @@ pthread__initmain(pthread_t *newt)
 #else
 	pthread__main->pt_tls = _lwp_getprivate();
 #endif
+#if defined(__minix)
+	if (pthread__main->pt_tls == NULL) {
+		/*
+		 * A static program: rtld did not set up TLS (and libc does
+		 * not on MINIX).  A TCB without a TLS block for the main
+		 * thread; new threads get theirs from _rtld_tls_allocate().
+		 */
+		static struct tls_tcb main_tcb;
+
+		main_tcb.tcb_self = &main_tcb;
+		pthread__main->pt_tls = &main_tcb;
+		_lwp_setprivate(&main_tcb);
+	}
+#endif
 	pthread__main->pt_tls->tcb_pthread = pthread__main;
 }
 

@@ -1,4 +1,16 @@
 20261213:
+	ELF thread-local storage (__thread, TLS variant II) on amd64 for
+	dynamically linked programs: ld.elf_so allocates the static TLS
+	block of the program and its libraries and sets the %fs base of
+	each thread (libpthread takes a block per thread from rtld), and
+	processes the TPOFF64/DTPMOD64/DTPOFF64 relocations, so libraries
+	with TLS can be dlopen()ed too.  Static programs (system services
+	among them) get none.  ld.elf_so now places the TLS initialization
+	image of the main program correctly (it maps the program itself).
+	Rebuild ld.elf_so, libc and libpthread together; test115 covers
+	this.  The Go port (minix-ports) needs it.
+
+20261213:
 	sigaltstack(2), accept4(2)/paccept(2), clock_nanosleep(2), and on
 	amd64 SA_SIGINFO signal handlers: the kernel records the fault of
 	a CPU exception or of a page fault VM turns into SIGSEGV (signal,
