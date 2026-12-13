@@ -85,6 +85,17 @@
 
 #define	USEM_SLOTS	64
 
+/*
+ * libc (sigaction.c): is any signal handler installed with SA_RESTART?
+ * The syscalls do not say which handler interrupted them, so, as select(2)
+ * does, a wait interrupted while a restartable handler exists goes on
+ * waiting, as sem_wait() does on NetBSD and Linux.  This matters because
+ * libc's own timerfd and signalfd emulations catch signals (SIGALRM, with
+ * SA_RESTART) behind the program's back: foot's renderer, waiting for its
+ * worker threads in sem_wait(), went on before they were done.
+ */
+int __libc_select_may_restart(void);
+
 struct _sem_st {
 	unsigned int		usem_magic;
 #define	USEM_MAGIC	0x90af0422U
@@ -228,6 +239,8 @@ sem_take(sem_t *sem, const struct timespec *abstime)
 			if (error == 0 && nanosleep(&poll_ts, NULL) == -1)
 				error = errno;
 		}
+		if (error == EINTR && __libc_select_may_restart())
+			error = 0;		/* SA_RESTART: wait on */
 		if (slot < USEM_SLOTS)
 			s->usem_slot[slot] = 0;
 		if (error == 0 && sem_trydec(s))
