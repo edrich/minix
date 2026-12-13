@@ -12,6 +12,7 @@
  *==========================================================================*/ 
 
 #define M_PATH_STRING_MAX  40
+#define M_VFS_PATH_MAX     36	/* short path in mess_lc_vfs_path */
 #define CTL_SHORTNAME 8 /* max sysctl(2) name length that fits in message */
 
 typedef struct {
@@ -656,8 +657,9 @@ typedef struct {
 	int fd;
 	uid_t owner;
 	gid_t group;
+	int dirfd;		/* VFS_AT: directory of a relative name */
 
-	uint8_t padding[36];
+	uint8_t padding[32];
 } mess_lc_vfs_chown;
 _ASSERT_MSG_SIZE(mess_lc_vfs_chown);
 
@@ -674,8 +676,9 @@ typedef struct {
 	size_t len;
 	int flags;
 	mode_t mode;
+	int dirfd;		/* VFS_AT: directory of a relative name */
 
-	uint8_t padding[40];
+	uint8_t padding[36];
 } mess_lc_vfs_creat;
 _ASSERT_MSG_SIZE(mess_lc_vfs_creat);
 
@@ -752,8 +755,11 @@ typedef struct {
 	vir_bytes name2;
 	size_t len1;
 	size_t len2;
+	int dirfd;		/* VFS_AT: directory of a relative name1 */
+	int dirfd2;		/* VFS_AT: directory of a relative name2 */
+	int flags;		/* VFS_LINK: AT_SYMLINK_FOLLOW */
 
-	uint8_t padding[40];
+	uint8_t padding[28];
 } mess_lc_vfs_link;
 _ASSERT_MSG_SIZE(mess_lc_vfs_link);
 
@@ -781,8 +787,9 @@ typedef struct {
 	vir_bytes name;
 	size_t len;
 	mode_t mode;
+	int dirfd;		/* VFS_AT: directory of a relative name */
 
-	uint8_t padding[36];
+	uint8_t padding[32];
 } mess_lc_vfs_mknod;
 _ASSERT_MSG_SIZE(mess_lc_vfs_mknod);
 
@@ -806,7 +813,8 @@ typedef struct {
 	size_t len;
 	int flags;
 	mode_t mode;
-	char buf[M_PATH_STRING_MAX];
+	int dirfd;		/* VFS_AT: directory of a relative name */
+	char buf[M_VFS_PATH_MAX];
 } mess_lc_vfs_path;
 _ASSERT_MSG_SIZE(mess_lc_vfs_path);
 
@@ -829,8 +837,9 @@ typedef struct {
 	size_t namelen;
 	vir_bytes buf;
 	size_t bufsize;
+	int dirfd;		/* VFS_AT: directory of a relative name */
 
-	uint8_t padding[40];
+	uint8_t padding[36];
 } mess_lc_vfs_readlink;
 _ASSERT_MSG_SIZE(mess_lc_vfs_readlink);
 
@@ -917,8 +926,9 @@ typedef struct {
 	size_t len;
 	vir_bytes name;		/* const char * */
 	vir_bytes buf;		/* struct stat * */
+	int dirfd;		/* VFS_AT: directory of a relative name */
 
-	uint8_t padding[44];
+	uint8_t padding[40];
 } mess_lc_vfs_stat;
 _ASSERT_MSG_SIZE(mess_lc_vfs_stat);
 
@@ -2405,7 +2415,7 @@ typedef struct {
 	long mnsec;
 	size_t len;
 	char *name;
-	int fd;
+	int fd;			/* no name: the file; VFS_AT: the directory */
 	int flags;
 	uint8_t padding[16];
 } mess_vfs_utimens;

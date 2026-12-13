@@ -40,7 +40,7 @@ int copy_path(char *dest, size_t size)
   }
 
   /* Is the string contained in the message? If not, perform a normal copy. */
-  if (len > M_PATH_STRING_MAX)
+  if (len > M_VFS_PATH_MAX)
 	return fetch_name(name, len, dest);
 
   /* Just copy the path from the message */

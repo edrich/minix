@@ -30,6 +30,7 @@ EXTERN message m_in;		/* the input message itself */
 # define job_m_in	(self->w_m_in)
 # define job_m_out	(self->w_m_out)
 # define job_call_nr	(job_m_in.m_type)
+# define job_atdir	(self->w_atdir)
 # define super_user	(fp->fp_effuid == SU_UID ? 1 : 0)
 EXTERN struct worker_thread *self;
 EXTERN int deadlock_resolving;

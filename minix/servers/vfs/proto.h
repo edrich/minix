@@ -173,6 +173,9 @@ void lookup_init(struct lookup *resolve, char *path, int flags, struct
 	vmnt **vmp, struct vnode **vp);
 int get_name(struct vnode *dirp, struct vnode *entry, char *_name);
 int canonical_path(char *orig_path, struct fproc *rfp);
+int at_begin(int call);
+void at_use2(void);
+void at_end(void);
 int do_socketpath(void);
 
 /* pipe.c */
@@ -193,6 +196,8 @@ int do_access(void);
 int do_chmod(void);
 int do_chown(void);
 int do_umask(void);
+int forbidden_ids(struct fproc *rfp, struct vnode *vp, mode_t access_desired,
+	int real);
 int forbidden(struct fproc *rfp, struct vnode *vp, mode_t
 	access_desired);
 int read_only(struct vnode *vp);

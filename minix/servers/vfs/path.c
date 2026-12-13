@@ -18,6 +18,7 @@
 #include <sys/dirent.h>
 #include "vmnt.h"
 #include "vnode.h"
+#include "file.h"
 #include "path.h"
 
 /* Set to following define to 1 if you really want to use the POSIX definition
@@ -127,6 +128,130 @@ advance(struct vnode *dirp, struct lookup *resolve, struct fproc *rfp)
 }
 
 /*===========================================================================*
+ *				at_dir					     *
+ *===========================================================================*/
+static int
+at_dir(int dirfd, struct vnode **vpp)
+{
+/* Take a reference to the directory open as 'dirfd' of the caller, the start
+ * of relative paths in an *at() call; none for AT_FDCWD.
+ */
+  struct filp *f;
+  int r;
+
+  *vpp = NULL;
+  if (dirfd == AT_FDCWD)
+	return OK;
+  if ((f = get_filp(dirfd, VNODE_READ)) == NULL)
+	return err_code;
+  if (S_ISDIR(f->filp_vno->v_mode)) {
+	dup_vnode(f->filp_vno);
+	*vpp = f->filp_vno;
+	r = OK;
+  } else
+	r = ENOTDIR;
+  unlock_filp(f);
+  return r;
+}
+
+/*===========================================================================*
+ *				at_begin				     *
+ *===========================================================================*/
+int
+at_begin(int call)
+{
+/* A call with VFS_AT (an *at() call), before it runs: make its relative
+ * paths start at the directory open as the message's dirfd.  (Search
+ * permission is checked on it by the lookup, as for any directory.)
+ */
+  int r, dirfd, dirfd2 = AT_FDCWD;
+
+  switch (call) {
+  case VFS_OPEN:
+  case VFS_UNLINK:
+  case VFS_MKDIR:
+  case VFS_CHMOD:
+  case VFS_ACCESS:
+  case VFS_RMDIR:	dirfd = job_m_in.m_lc_vfs_path.dirfd;		break;
+  case VFS_CREAT:	dirfd = job_m_in.m_lc_vfs_creat.dirfd;		break;
+  case VFS_MKNOD:	dirfd = job_m_in.m_lc_vfs_mknod.dirfd;		break;
+  case VFS_CHOWN:	dirfd = job_m_in.m_lc_vfs_chown.dirfd;		break;
+  case VFS_READLINK:	dirfd = job_m_in.m_lc_vfs_readlink.dirfd;	break;
+  case VFS_STAT:
+  case VFS_LSTAT:	dirfd = job_m_in.m_lc_vfs_stat.dirfd;		break;
+  case VFS_UTIMENS:
+	if (job_m_in.m_vfs_utimens.name == NULL)
+		return EINVAL;
+	dirfd = job_m_in.m_vfs_utimens.fd;
+	break;
+  case VFS_SYMLINK:	/* name1 is the link's contents */
+	dirfd = job_m_in.m_lc_vfs_link.dirfd2;
+	break;
+  case VFS_LINK:
+  case VFS_RENAME:
+	dirfd = job_m_in.m_lc_vfs_link.dirfd;
+	dirfd2 = job_m_in.m_lc_vfs_link.dirfd2;
+	break;
+  default:
+	return ENOSYS;
+  }
+
+  assert(job_atdir == NULL && self->w_atdir2 == NULL);
+  if ((r = at_dir(dirfd, &job_atdir)) != OK)
+	return r;
+  if ((r = at_dir(dirfd2, &self->w_atdir2)) != OK) {
+	at_end();
+	return r;
+  }
+  return OK;
+}
+
+/*===========================================================================*
+ *				at_use2					     *
+ *===========================================================================*/
+void
+at_use2(void)
+{
+/* VFS_LINK, VFS_RENAME: relative paths from now on are name2's. */
+  struct vnode *vp;
+
+  vp = job_atdir;
+  job_atdir = self->w_atdir2;
+  self->w_atdir2 = vp;
+}
+
+/*===========================================================================*
+ *				at_end					     *
+ *===========================================================================*/
+void
+at_end(void)
+{
+/* After a call: drop its *at() directories, if any. */
+  if (job_atdir != NULL) {
+	put_vnode(job_atdir);
+	job_atdir = NULL;
+  }
+  if (self->w_atdir2 != NULL) {
+	put_vnode(self->w_atdir2);
+	self->w_atdir2 = NULL;
+  }
+}
+
+/*===========================================================================*
+ *				rel_start				     *
+ *===========================================================================*/
+static struct vnode *
+rel_start(struct fproc *rfp)
+{
+/* Where a relative path of process 'rfp' starts: its working directory, or
+ * for an *at() call of its own, the directory given (see at_begin()).
+ */
+  if (self != NULL && rfp == fp && job_atdir != NULL)
+	return job_atdir;
+  return rfp->fp_wd;
+}
+
+/*===========================================================================*
  *				eat_path				     *
  *===========================================================================*/
 struct vnode *
@@ -135,7 +260,7 @@ eat_path(struct lookup *resolve, struct fproc *rfp)
 /* Resolve path to a vnode. advance does the actual work. */
   struct vnode *start_dir;
 
-  start_dir = (resolve->l_path[0] == '/' ? rfp->fp_rd : rfp->fp_wd);
+  start_dir = (resolve->l_path[0] == '/' ? rfp->fp_rd : rel_start(rfp));
   return advance(start_dir, resolve, rfp);
 }
 
@@ -176,7 +301,8 @@ last_dir(struct lookup *resolve, struct fproc *rfp)
 	if (loop_start != NULL)
 		start_dir = loop_start;
 	else
-		start_dir = (resolve->l_path[0] == '/' ? rfp->fp_rd:rfp->fp_wd);
+		start_dir = (resolve->l_path[0] == '/' ? rfp->fp_rd :
+		    rel_start(rfp));
 
 	len = strlen(resolve->l_path);
 

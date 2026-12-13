@@ -83,6 +83,15 @@
 
 #define VFS_BASE		0x100
 
+/* Or'ed into the call number of a path call: an *at() call.  Relative paths
+ * start at the directory open as the message's dirfd (VFS_LINK and
+ * VFS_RENAME: dirfd for name1, dirfd2 for name2) instead of the working
+ * directory.  Calls: VFS_OPEN, VFS_CREAT, VFS_LINK, VFS_UNLINK, VFS_MKDIR,
+ * VFS_MKNOD, VFS_CHMOD, VFS_CHOWN, VFS_ACCESS, VFS_RENAME, VFS_RMDIR,
+ * VFS_SYMLINK, VFS_READLINK, VFS_STAT, VFS_LSTAT, VFS_UTIMENS.
+ */
+#define VFS_AT			0x80
+
 #define IS_VFS_CALL(type)	(((type) & ~0xff) == VFS_BASE)
 
 #define VFS_READ		(VFS_BASE + 0)

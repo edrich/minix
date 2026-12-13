@@ -206,10 +206,16 @@ int do_access(void)
   char fullpath[PATH_MAX];
   struct lookup resolve;
   mode_t access;
+  int flags;
 
   access = job_m_in.m_lc_vfs_path.mode;
+  flags = job_m_in.m_lc_vfs_path.flags;	/* faccessat() */
+  if (flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW))
+	return(EINVAL);
 
-  lookup_init(&resolve, fullpath, PATH_NOFLAGS, &vmp, &vp);
+  lookup_init(&resolve, fullpath,
+	(flags & AT_SYMLINK_NOFOLLOW) ? PATH_RET_SYMLINK : PATH_NOFLAGS,
+	&vmp, &vp);
   resolve.l_vmnt_lock = VMNT_READ;
   resolve.l_vnode_lock = VNODE_READ;
 
@@ -222,7 +228,8 @@ int do_access(void)
 	return(err_code);
   if ((vp = eat_path(&resolve, fp)) == NULL) return(err_code);
 
-  r = forbidden(fp, vp, access);
+  /* access() checks the real ids, AT_EACCESS the effective ones */
+  r = forbidden_ids(fp, vp, access, !(flags & AT_EACCESS));
 
   unlock_vnode(vp);
   unlock_vmnt(vmp);
@@ -240,8 +247,19 @@ int forbidden(struct fproc *rfp, struct vnode *vp, mode_t access_desired)
 /* Given a pointer to an vnode, 'vp', and the access desired, determine
  * if the access is allowed, and if not why not.  The routine looks up the
  * caller's uid in the 'fproc' table.  If access is allowed, OK is returned
- * if it is forbidden, EACCES is returned.
+ * if it is forbidden, EACCES is returned.  access() checks with the real
+ * ids, everything else with the effective ones.
  */
+  return forbidden_ids(rfp, vp, access_desired, job_call_nr == VFS_ACCESS);
+}
+
+/*===========================================================================*
+ *				forbidden_ids				     *
+ *===========================================================================*/
+int forbidden_ids(struct fproc *rfp, struct vnode *vp, mode_t access_desired,
+	int real)
+{
+/* forbidden(), with the real ids of 'rfp' if 'real', else the effective. */
 
   register mode_t bits, perm_bits;
   uid_t uid;
@@ -252,8 +270,8 @@ int forbidden(struct fproc *rfp, struct vnode *vp, mode_t access_desired)
 
   /* Isolate the relevant rwx bits from the mode. */
   bits = vp->v_mode;
-  uid = (job_call_nr == VFS_ACCESS ? rfp->fp_realuid : rfp->fp_effuid);
-  gid = (job_call_nr == VFS_ACCESS ? rfp->fp_realgid : rfp->fp_effgid);
+  uid = (real ? rfp->fp_realuid : rfp->fp_effuid);
+  gid = (real ? rfp->fp_realgid : rfp->fp_effgid);
 
   if (uid == SU_UID) {
 	/* Grant read and write permission.  Grant search permission for

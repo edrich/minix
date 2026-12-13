@@ -15,5 +15,5 @@ void _loadname(const char *name, message *msgptr)
   k = strlen(name) + 1;
   msgptr->m_lc_vfs_path.len = k;
   msgptr->m_lc_vfs_path.name = (vir_bytes)name;
-  if (k <= M_PATH_STRING_MAX) strcpy(msgptr->m_lc_vfs_path.buf, name);
+  if (k <= M_VFS_PATH_MAX) strcpy(msgptr->m_lc_vfs_path.buf, name);
 }

@@ -281,15 +281,25 @@ static void do_work(void)
    * does the work.
    */
   if (IS_VFS_CALL(job_call_nr)) {
+	/* An *at() call: the call proper, from another start directory. */
+	error = OK;
+	if (job_call_nr & VFS_AT) {
+		job_call_nr &= ~VFS_AT;
+		error = at_begin(job_call_nr);
+	}
+
 	call_index = (unsigned int) (job_call_nr - VFS_BASE);
 
-	if (call_index < NR_VFS_CALLS && call_vec[call_index] != NULL) {
+	if (error != OK)
+		;
+	else if (call_index < NR_VFS_CALLS && call_vec[call_index] != NULL) {
 #if ENABLE_SYSCALL_STATS
 		calls_stats[call_index]++;
 #endif
 		error = (*call_vec[call_index])();
 	} else
 		error = ENOSYS;
+	at_end();
   } else
 	error = ENOSYS;
 

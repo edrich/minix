@@ -40,6 +40,10 @@ SRCS+= __sigtimedwait.c sigtimedwait.c sigwait.c sigwaitinfo.c
 # Scheduling calls (one policy, one priority, one CPU) and NetBSD's <sched.h>
 # wrappers over them (lib/libc/sys/sched.c); Phase 13.4.
 SRCS+= sched_lwp.c sched.c
+
+# The *at() calls (openat, fstatat, unlinkat, ...): the path calls with
+# VFS_AT, relative to a directory fd (Phase 14).
+SRCS+= at.c
 	
 
 # C11 <uchar.h> char32_t conversions (wchar_t is Unicode in C/UTF-8).

@@ -28,6 +28,8 @@ struct worker_thread {
   message w_m_in;
   message w_m_out;
   int w_err_code;
+  struct vnode *w_atdir;	/* *at() call: relative paths start here */
+  struct vnode *w_atdir2;	/* ... and for name2 (see at_use2()) */
   message *w_sendrec;
   message *w_drv_sendrec;
   endpoint_t w_task;

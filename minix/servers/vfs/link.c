@@ -42,7 +42,10 @@ int do_link(void)
   vname2 = job_m_in.m_lc_vfs_link.name2;
   vname2_length = job_m_in.m_lc_vfs_link.len2;
 
-  lookup_init(&resolve, fullpath, PATH_NOFLAGS, &vmp1, &vp);
+  /* linkat() without AT_SYMLINK_FOLLOW links a symbolic link itself */
+  lookup_init(&resolve, fullpath,
+	(job_m_in.m_lc_vfs_link.flags & AT_SYMLINK_NOFOLLOW) ?
+	PATH_RET_SYMLINK : PATH_NOFLAGS, &vmp1, &vp);
   resolve.l_vmnt_lock = VMNT_WRITE;
   resolve.l_vnode_lock = VNODE_READ;
 
@@ -51,6 +54,7 @@ int do_link(void)
   if ((vp = eat_path(&resolve, fp)) == NULL) return(err_code);
 
   /* Does the final directory of 'name2' exist? */
+  at_use2();
   lookup_init(&resolve, fullpath, PATH_NOFLAGS, &vmp2, &dirp);
   resolve.l_vmnt_lock = VMNT_READ;
   resolve.l_vnode_lock = VNODE_WRITE;
@@ -226,6 +230,7 @@ int do_rename(void)
   strlcpy(old_name, fullpath, PATH_MAX);
 
   /* See if 'name2' (new name) exists.  Get dir inode */
+  at_use2();
   lookup_init(&resolve, fullpath, PATH_RET_SYMLINK, &newvmp, &new_dirp_l);
   resolve.l_vmnt_lock = VMNT_READ;
   resolve.l_vnode_lock = VNODE_WRITE;
