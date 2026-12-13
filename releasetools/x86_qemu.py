@@ -27,6 +27,8 @@
 #                     prompt" in the menu and types the boot command
 #                     (kernel and modules from /boot/minix_default)
 #   --payload DIR     directory whose contents are put on the ext2 test disk
+#   --disk-free MB    extra free space on the test disk (default: 0; the
+#                     disk has the payload, a quarter more and 16 MB)
 #   --cmd CMD         shell command to run in the guest (repeatable); each
 #                     command's exit status is checked
 #   --expect TEXT     literal text that must appear in guest output (repeatable)
@@ -511,7 +513,7 @@ class QemuMinix:
             # 128-byte inodes, minimal feature set. The image must
             # live OUTSIDE the staging dir (mke2fs -d populates from it).
             # Size: 64 MB, or the payload (in 4K blocks) plus a quarter
-            # and 16 MB for metadata if that is more.
+            # and 16 MB for metadata if that is more; plus --disk-free.
             used = 0
             seen = set()        # hard links: count the file once
             for root, dirs, files in os.walk(staging):
@@ -521,7 +523,7 @@ class QemuMinix:
                         continue
                     seen.add((st.st_dev, st.st_ino))
                     used += (st.st_size + 4095) // 4096 * 4096 + 4096
-            size_mb = max(64, (used * 5 // 4) // (1 << 20) + 16)
+            size_mb = max(64, (used * 5 // 4) // (1 << 20) + 16) + args.disk_free
             fd, testdisk = tempfile.mkstemp(prefix="x86_qemu-disk-", suffix=".img")
             os.close(fd)
             os.unlink(testdisk)
@@ -633,6 +635,8 @@ def main():
     ap.add_argument("--cmd", action="append", default=[])
     ap.add_argument("--expect", action="append", default=[])
     ap.add_argument("--timeout", type=int, default=240)
+    ap.add_argument("--disk-free", type=int, default=0, metavar="MB",
+                    help="extra free space on the test disk in MB")
     ap.add_argument("--mem", type=int, default=256,
                     help="guest memory in MB (default 256)")
     ap.add_argument("--screendump")
