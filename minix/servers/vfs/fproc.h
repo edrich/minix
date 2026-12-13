@@ -74,6 +74,7 @@ EXTERN struct fproc {
 		dev_t dev;		/* device number for blocking call */
 		endpoint_t endpt;	/* driver endpoint */
 		cp_grant_id_t grant;	/* data grant */
+		int nonblock;		/* a nonblocking read or write */
 	} u_cdev;
 	struct {			/* FP_BLOCKED_ON_SDEV */
 		dev_t dev;		/* socket number for blocking call */

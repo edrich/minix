@@ -338,6 +338,7 @@ cdev_io(int op, dev_t dev, endpoint_t proc_e, vir_bytes buf, off_t pos,
 	fp->fp_cdev.dev = dev;
 	fp->fp_cdev.endpt = dp->dmap_driver;
 	fp->fp_cdev.grant = gid;	/* revoke this when unsuspended */
+	fp->fp_cdev.nonblock = (op != CDEV_IOCTL && (flags & O_NONBLOCK));
 	suspend(FP_BLOCKED_ON_CDEV);
 
 	return SUSPEND;

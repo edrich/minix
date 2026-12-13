@@ -501,7 +501,7 @@ void unpause(void)
  * Abort the system call with the EINTR error message.
  */
   int blocked_on, status = EINTR;
-  int wasreviving = 0;
+  int wasreviving = 0, nonblock;
 
   if (!fp_is_blocked(fp)) return;
   blocked_on = fp->fp_blocked_on;
@@ -539,8 +539,16 @@ void unpause(void)
 		break;
 
 	case FP_BLOCKED_ON_CDEV: /* process blocked on character device I/O */
+		nonblock = fp->fp_cdev.nonblock;
 		status = cdev_cancel(fp->fp_cdev.dev, fp->fp_cdev.endpt,
 		    fp->fp_cdev.grant);
+
+		/* A nonblocking read or write waits for nothing but the
+		 * driver's answer: a signal in the meantime does not make it
+		 * fail with EINTR.  Its answer was "would block".
+		 */
+		if (nonblock && status == EINTR)
+			status = EAGAIN;
 
 		break;
 

@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <termios.h>
 #include <sys/wait.h>
+#include <sys/time.h>
 #include <sys/syslimits.h>
 #include <paths.h>
 #include <dirent.h>
@@ -1209,6 +1210,65 @@ test77i(void)
 	if (sigaction(SIGHUP, &oact, NULL) < 0) e(0);
 }
 
+static volatile int alarms_j;
+
+static void
+alarm_j(int sig)
+{
+	alarms_j++;
+}
+
+/*
+ * Test that nonblocking reads on both sides of a PTY fail with EAGAIN, not
+ * EINTR, when a caught signal arrives while VFS waits for the driver's
+ * answer.  A timer fires every millisecond during a burst of reads.
+ */
+static void
+test77j(void)
+{
+	char buf[64];
+	struct sigaction act, oact;
+	struct itimerval it, oit;
+	int i, masterfd, slavefd, fd, eagain, other;
+	ssize_t r;
+
+	subtest = 10;
+
+	if (openpty(&masterfd, &slavefd, NULL, NULL, NULL) < 0) e(0);
+	if (fcntl(masterfd, F_SETFL, O_NONBLOCK) < 0) e(0);
+	if (fcntl(slavefd, F_SETFL, O_NONBLOCK) < 0) e(0);
+
+	memset(&act, 0, sizeof(act));
+	act.sa_handler = alarm_j;
+	act.sa_flags = SA_RESTART;
+	if (sigaction(SIGALRM, &act, &oact) < 0) e(0);
+
+	alarms_j = 0;
+	memset(&it, 0, sizeof(it));
+	it.it_value.tv_usec = it.it_interval.tv_usec = 1000;
+	if (setitimer(ITIMER_REAL, &it, &oit) < 0) e(0);
+
+	eagain = other = 0;
+	for (i = 0; alarms_j < 20 && i < 1000000; i++) {
+		fd = (i & 1) ? masterfd : slavefd;
+		if ((r = read(fd, buf, sizeof(buf))) < 0 && errno == EAGAIN)
+			eagain++;
+		else
+			other++;	/* EINTR, or data where there is none */
+	}
+
+	memset(&it, 0, sizeof(it));
+	if (setitimer(ITIMER_REAL, &it, NULL) < 0) e(0);
+	if (sigaction(SIGALRM, &oact, NULL) < 0) e(0);
+
+	if (other != 0) e(0);
+	if (eagain != i) e(0);
+	if (alarms_j < 20) e(0);
+
+	if (close(slavefd) < 0) e(0);
+	if (close(masterfd) < 0) e(0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1219,7 +1279,7 @@ main(int argc, char **argv)
 	if (argc == 2)
 		m = atoi(argv[1]);
 	else
-		m = 0x1FF;
+		m = 0x3FF;
 
 	for (i = 0; i < ITERATIONS; i++) {
 		if (m & 0x01) test77a();
@@ -1231,6 +1291,7 @@ main(int argc, char **argv)
 		if (m & 0x40) test77g();
 		if (m & 0x80) test77h();
 		if (m & 0x100) test77i();
+		if (m & 0x200) test77j();
 	}
 
 	quit();
