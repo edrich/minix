@@ -39,6 +39,18 @@ RUN python3 -m venv /opt/py \
  && /opt/py/bin/pip install --no-cache-dir meson==1.5.2 mako==1.3.5 \
  && ln -s /opt/py/bin/meson /usr/local/bin/meson
 
+# Rust (Phase 14): a pinned nightly with rust-src, for -Z build-std of the
+# MINIX targets (minix-ports/rust/).  The container runs as the host user:
+# use the toolchain's bin directly (not the rustup proxies) and give cargo
+# a writable CARGO_HOME of its own.
+ARG RUST_NIGHTLY=nightly-2026-12-13
+RUN curl -sSf https://sh.rustup.rs | env RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo \
+      sh -s -- -y --no-modify-path --profile minimal \
+      --default-toolchain $RUST_NIGHTLY --component rust-src \
+ && ln -s /opt/rustup/toolchains/$RUST_NIGHTLY-x86_64-unknown-linux-gnu /opt/rust \
+ && chmod -R a+rX /opt/rustup /opt/cargo
+ENV PATH=/opt/rust/bin:$PATH
+
 # Harness + ports entry assumptions live under the mounted workspace.
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /work
