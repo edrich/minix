@@ -1,9 +1,12 @@
 /* test 11 */
 
 #include <sys/types.h>
+#include <sys/exec_elf.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdint.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,12 +28,18 @@ void test11a(void);
 void test11b(void);
 void test11c(void);
 void test11d(void);
+void test11e(void);
+static int execname_is(const char *name);
 
 int main(argc, argv)
 int argc;
 char *argv[];
 {
   int i, m = 0xFFFF;
+
+  /* test11e: this program, run again, checks its AT_SUN_EXECNAME. */
+  if (getenv("TEST11_EXECNAME") != NULL)
+	exit(execname_is(argv[0]) ? 0 : 1);
 
   if (argc == 2) m = atoi(argv[1]);
 
@@ -53,6 +62,7 @@ char *argv[];
 	if (m & 0002) test11b();
 	if (m & 0004) test11c();
 	if (m & 0010) test11d();
+	if (m & 0020) test11e();
   }
   quit();
   return(-1);
@@ -190,3 +200,58 @@ void test11d()
   if (unlink("T11.1") != 0) e(7);
 }
 
+
+static int execname_is(const char *name)
+{
+/* Whether the AT_SUN_EXECNAME in our aux vector is 'name'. */
+  extern void *_dlauxinfo(void);
+  const AuxInfo *aux;
+
+  for (aux = _dlauxinfo(); aux != NULL && aux->a_type != AT_NULL; aux++)
+	if (aux->a_type == AT_SUN_EXECNAME)
+		return strcmp((const char *)(uintptr_t) aux->a_v, name) == 0;
+  return 0;
+}
+
+void test11e()
+{
+/* Two exec details:
+ * - AT_SUN_EXECNAME (rtld's $ORIGIN, Rust's current_exe()) is the path given
+ *   to exec, also when it crosses a mount point: /usr/tests is on the /usr
+ *   file system, and VFS used to pass what was left of the path after the
+ *   lookup ("/tests/minix-posix/test11").
+ * - t11c has more program headers than fit in a sector on amd64 (nine);
+ *   libexec used to refuse it with ENOEXEC.
+ */
+  char path[PATH_MAX], *slash;
+  char *args[2], *env[2];
+  pid_t pid;
+  int status;
+
+  subtest = 5;
+  if (getcwd(path, sizeof(path)) == NULL) e(1);
+  if ((slash = strrchr(path, '/')) == NULL) e(2);
+  *slash = '\0';				/* the test directory */
+  strlcat(path, "/test11", sizeof(path));
+  if (path[0] != '/') e(3);
+
+  if ((pid = fork()) < 0) e(4);
+  if (pid == 0) {
+	args[0] = path;
+	args[1] = NULL;
+	env[0] = "TEST11_EXECNAME=1";
+	env[1] = NULL;
+	execve(path, args, env);
+	_exit(99);
+  }
+  if (waitpid(pid, &status, 0) != pid) e(5);
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) e(6);
+
+  if ((pid = fork()) < 0) e(7);
+  if (pid == 0) {
+	execl("../t11c", "t11c", (char *) NULL);
+	_exit(99);
+  }
+  if (waitpid(pid, &status, 0) != pid) e(8);
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 7) e(9);
+}

@@ -36,10 +36,13 @@ static int elf_sane(Elf_Ehdr *hdr)
      return 0;
   }
 
-  if ((hdr->e_phoff > SECTOR_SIZE) ||
-      (hdr->e_phoff + hdr->e_phentsize * hdr->e_phnum) > SECTOR_SIZE) {
+  /* Where the program headers are is checked against what was read
+   * (elf_unpack): not against one sector, which holds only eight amd64
+   * program headers (a ninth, e.g. PT_TLS, made exec fail with ENOEXEC).
+   */
+  if (hdr->e_phentsize != sizeof(Elf_Phdr)) {
 #if ELF_DEBUG
-	printf("libexec: peculiar phoff\n");
+	printf("libexec: peculiar phentsize\n");
 #endif
      return 0;
   }
@@ -64,6 +67,13 @@ static int elf_unpack(char *exec_hdr,
   *hdr = (Elf_Ehdr *) exec_hdr;
   if(!elf_sane(*hdr)) {
   	return ENOEXEC;
+  }
+  if ((*hdr)->e_phoff > hdr_len ||
+      (*hdr)->e_phnum > (hdr_len - (*hdr)->e_phoff) / sizeof(Elf_Phdr)) {
+#if ELF_DEBUG
+	printf("libexec: program headers beyond the header read\n");
+#endif
+	return ENOEXEC;
   }
   *phdr = (Elf_Phdr *)(exec_hdr + (*hdr)->e_phoff);
   if(!elf_ph_sane(*phdr)) {

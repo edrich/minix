@@ -1004,6 +1004,7 @@
 ./usr/libdata/debug/usr/tests/minix-posix/t10a.debug    minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/t11a.debug    minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/t11b.debug    minix-debug     debug
+./usr/libdata/debug/usr/tests/minix-posix/t11c.debug    minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/t40a.debug    minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/t40b.debug    minix-debug     debug
 ./usr/libdata/debug/usr/tests/minix-posix/t40c.debug    minix-debug     debug

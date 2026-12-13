@@ -91,6 +91,7 @@
 ./usr/tests/minix-posix/t10a                            minix-tests
 ./usr/tests/minix-posix/t11a                            minix-tests
 ./usr/tests/minix-posix/t11b                            minix-tests
+./usr/tests/minix-posix/t11c                            minix-tests
 ./usr/tests/minix-posix/t40a                            minix-tests
 ./usr/tests/minix-posix/t40b                            minix-tests
 ./usr/tests/minix-posix/t40c                            minix-tests

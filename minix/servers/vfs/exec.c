@@ -289,6 +289,13 @@ int pm_exec(vir_bytes path, size_t path_len, vir_bytes frame, size_t frame_len,
 	/* Switch the executable vnode to the interpreter */
 	execi.is_dyn = 1;
 
+	/* Remember it, before common_open(): the lookup rewrites the path
+	 * it is given (after a mount point only the part on the mounted
+	 * file system remains: "/mnt/prog" became "/prog" in
+	 * AT_SUN_EXECNAME).
+	 */
+	strlcpy(execi.execname, finalexec, PATH_MAX);
+
 	/* The interpreter (loader) needs an fd to the main program,
 	 * which is currently in finalexec
 	 */
@@ -307,9 +314,6 @@ int pm_exec(vir_bytes path, size_t path_len, vir_bytes frame, size_t frame_len,
 	 */
 	execi.args.load_offset =
 		 execi.args.stack_high - execi.args.stack_size - 0xa00000;
-
-	/* Remember it */
-	strlcpy(execi.execname, finalexec, PATH_MAX);
 
 	/* The executable we need to execute first (loader)
 	 * is in elf_interpreter, and has to be in fullpath to
