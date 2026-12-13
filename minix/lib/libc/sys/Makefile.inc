@@ -33,6 +33,10 @@ SRCS+= kernel_utils.c sprofile.c stack_utils.c _mcontext.c
 # pipe/FIFO + setitimer/signal plumbing; not kernel calls on MINIX).
 SRCS+= eventfd.c timerfd.c signalfd.c shm.c epoll.c msync.c posix_fadvise.c
 
+# sigtimedwait(2) in PM, and NetBSD's sigtimedwait/sigwait/sigwaitinfo
+# wrappers over it (lib/libc/sys).
+SRCS+= __sigtimedwait.c sigtimedwait.c sigwait.c sigwaitinfo.c
+
 # Scheduling calls (one policy, one priority, one CPU) and NetBSD's <sched.h>
 # wrappers over them (lib/libc/sys/sched.c); Phase 13.4.
 SRCS+= sched_lwp.c sched.c

@@ -433,6 +433,20 @@ sig_proc(
   if (rmp->mp_flags & (LWP_ZOMBIE | LWP_ENDING))
 	return;			/* an ended or ending thread */
 
+  /* A thread (or the process itself) waiting for this signal in
+   * sigtimedwait() takes it, whatever the masks and actions say; not a
+   * signal that a debugger sees first.
+   */
+  if (!(rmp->mp_flags & PRIV_PROC) && signo != SIGKILL && signo != SIGSTOP &&
+      !(trace == TRUE && rmp->mp_tracer != NO_TRACER)) {
+	struct mproc *rmw;
+
+	if ((rmw = lwp_sigwaiter(rmp, signo)) != NULL) {
+		lwp_sigwait_deliver(rmw, signo);
+		return;
+	}
+  }
+
   /* A signal for a process with threads (Phase 13) goes to its first thread
    * unless that blocks it or cannot take it now, else to another thread
    * that does not block it.  Not a trap of the first thread itself.

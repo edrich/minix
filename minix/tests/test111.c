@@ -3,7 +3,8 @@
  * contended mutexes, condition variables and rwlocks, malloc and stdio from
  * many threads, fork from a threaded process while another thread holds
  * the malloc lock, dlopen from several threads, semaphores, C11 threads,
- * cancellation and pthread_kill.
+ * cancellation and pthread_kill; sigwait(3), sigwaitinfo(2) and
+ * sigtimedwait(2), also from a dedicated signal thread.
  *
  * Every subtest runs under an alarm: a hang ends the test with SIGALRM.
  */
@@ -653,11 +654,141 @@ test111h(void)
 	alarm(0);
 }
 
+/* ---- i: sigwait, sigwaitinfo, sigtimedwait ------------------------------ */
+
+static volatile int got_i, last_i, intr_i, ready_i;
+
+static void *
+sigthread_i(void *arg)
+{
+	/* A signal thread: takes SIGUSR1s until SIGUSR2. */
+	sigset_t set;
+	int sig;
+
+	(void)arg;
+	sigemptyset(&set);
+	sigaddset(&set, SIGUSR1);
+	sigaddset(&set, SIGUSR2);
+	ready_i = 1;
+	for (;;) {
+		if (sigwait(&set, &sig) != 0) { last_i = -1; break; }
+		last_i = sig;
+		if (sig == SIGUSR2) break;
+		got_i++;
+	}
+	return NULL;
+}
+
+static void
+handler_i(int sig)
+{
+	(void)sig;
+}
+
+static void *
+intrthread_i(void *arg)
+{
+	/* Waits for SIGUSR2 with SIGUSR1 caught and unblocked: SIGUSR1 must
+	 * interrupt the wait.
+	 */
+	sigset_t set, un;
+	struct timespec ts = { 30, 0 };
+
+	(void)arg;
+	sigemptyset(&un);
+	sigaddset(&un, SIGUSR1);
+	pthread_sigmask(SIG_UNBLOCK, &un, NULL);
+	sigemptyset(&set);
+	sigaddset(&set, SIGUSR2);
+	ready_i = 1;
+	if (sigtimedwait(&set, NULL, &ts) == -1 && errno == EINTR)
+		intr_i = 1;
+	else
+		intr_i = -1;
+	return NULL;
+}
+
+static void
+test111i(void)
+{
+	sigset_t set, old, pend;
+	struct sigaction sa;
+	struct timespec ts, t0, t1;
+	siginfo_t info;
+	pthread_t t;
+	long ms;
+	int i, n, sig;
+
+	subtest = 9;
+	alarm(TIMEOUT);
+
+	sigemptyset(&set);
+	sigaddset(&set, SIGUSR1);
+	sigaddset(&set, SIGUSR2);
+	if (pthread_sigmask(SIG_BLOCK, &set, &old) != 0) e(1);
+
+	/* A pending signal is taken at once, and is no longer pending. */
+	if (kill(getpid(), SIGUSR1) != 0) e(2);
+	if (sigwait(&set, &sig) != 0 || sig != SIGUSR1) e(3);
+	if (sigpending(&pend) != 0 || sigismember(&pend, SIGUSR1)) e(4);
+	if (kill(getpid(), SIGUSR2) != 0) e(5);
+	memset(&info, 0, sizeof(info));
+	if (sigwaitinfo(&set, &info) != SIGUSR2 || info.si_signo != SIGUSR2)
+		e(6);
+
+	/* Timeouts: EAGAIN, after the time; at once for zero. */
+	ts.tv_sec = 0; ts.tv_nsec = 0;
+	if (sigtimedwait(&set, NULL, &ts) != -1 || errno != EAGAIN) e(7);
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	ts.tv_sec = 0; ts.tv_nsec = 300000000;
+	if (sigtimedwait(&set, NULL, &ts) != -1 || errno != EAGAIN) e(8);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+	if (ms < 250 || ms > 5000) e(9);
+	ts.tv_sec = 0; ts.tv_nsec = 1000000000;
+	if (sigtimedwait(&set, NULL, &ts) != -1 || errno != EINVAL) e(10);
+
+	/* A signal thread takes signals sent to the process (all threads
+	 * block them) and one sent to it.
+	 */
+	got_i = last_i = ready_i = 0;
+	xcreate(&t, sigthread_i, NULL);
+	while (!ready_i) sched_yield();
+	for (i = 0; i < 3; i++) {
+		n = got_i;
+		usleep(20000);
+		if (kill(getpid(), SIGUSR1) != 0) e(11);
+		while (got_i == n) sched_yield();
+	}
+	n = got_i;
+	if (pthread_kill(t, SIGUSR1) != 0) e(12);
+	while (got_i == n) sched_yield();
+	if (kill(getpid(), SIGUSR2) != 0) e(13);
+	(void)xjoin(t);
+	if (got_i != 4 || last_i != SIGUSR2) e(14);
+
+	/* A caught signal outside the set interrupts the wait. */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = handler_i;
+	if (sigaction(SIGUSR1, &sa, NULL) != 0) e(15);
+	intr_i = ready_i = 0;
+	xcreate(&t, intrthread_i, NULL);
+	while (!ready_i) sched_yield();
+	usleep(100000);
+	if (pthread_kill(t, SIGUSR1) != 0) e(16);
+	(void)xjoin(t);
+	if (intr_i != 1) e(17);
+	signal(SIGUSR1, SIG_DFL);
+
+	if (pthread_sigmask(SIG_SETMASK, &old, NULL) != 0) e(18);
+	alarm(0);
+}
+
 int
 main(int argc, char **argv)
 {
 	struct rlimit rl;
-	int i, m = 0xFF;
+	int i, m = 0x1FF;
 
 	start(111);
 
@@ -676,6 +807,7 @@ main(int argc, char **argv)
 		if (m & 0x20) test111f();
 		if (m & 0x40) test111g();
 		if (m & 0x80) test111h();
+		if (m & 0x100) test111i();
 	}
 
 	quit();

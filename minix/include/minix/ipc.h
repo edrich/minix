@@ -582,6 +582,15 @@ typedef struct {
 } mess_lc_pm_sigset;
 _ASSERT_MSG_SIZE(mess_lc_pm_sigset);
 
+/* PM_SIGTIMEDWAIT: sigtimedwait(2), sigwait(3), sigwaitinfo(2). */
+typedef struct {
+	sigset_t set;		/* the signals to wait for */
+	vir_bytes timeout;	/* struct timespec (relative), 0: none */
+
+	uint8_t padding[56 - sizeof(sigset_t) - sizeof(vir_bytes)];
+} mess_lc_pm_sigwait;
+_ASSERT_MSG_SIZE(mess_lc_pm_sigwait);
+
 typedef struct {
 	int action;
 	int freq;
@@ -2506,6 +2515,7 @@ typedef struct noxfer_message {
 		mess_lc_pm_setuid	m_lc_pm_setuid;
 		mess_lc_pm_sig		m_lc_pm_sig;
 		mess_lc_pm_sigset	m_lc_pm_sigset;
+		mess_lc_pm_sigwait	m_lc_pm_sigwait;
 		mess_lc_pm_sprof	m_lc_pm_sprof;
 		mess_lc_pm_sysuname	m_lc_pm_sysuname;
 		mess_lc_pm_time		m_lc_pm_time;

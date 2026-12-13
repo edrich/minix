@@ -73,8 +73,9 @@
 #define PM_LWP_UNPARK_ALL	(PM_BASE + 60)
 #define PM_LWP_SETNAME		(PM_BASE + 61)
 #define PM_LWP_GETNAME		(PM_BASE + 62)
+#define PM_SIGTIMEDWAIT		(PM_BASE + 63)
 
-#define NR_PM_CALLS		63	/* highest number from base plus one */
+#define NR_PM_CALLS		64	/* highest number from base plus one */
 
 /*===========================================================================*
  *				Calls to VFS				     *

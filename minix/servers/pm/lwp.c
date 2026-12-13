@@ -40,6 +40,9 @@
  *   lwp_sync_sigstate:	copy the process's signal actions to its threads
  *   lwp_check_group_pending: a thread takes the process's pending signals
  *   lwp_unpark_cancel:	a parked thread is interrupted
+ *   do_sigtimedwait:	sigtimedwait(2): wait for a signal of a set
+ *   lwp_sigwaiter:	a thread waiting in sigtimedwait() for a signal
+ *   lwp_sigwait_deliver: hand it the signal
  */
 
 #include "pm.h"
@@ -754,10 +757,12 @@ int do_lwp_kill(void)
  *===========================================================================*/
 void lwp_unpark_cancel(struct mproc *rmt)
 {
-/* The parked thread 'rmt' is woken by other means (a signal). */
+/* The parked thread 'rmt' is woken by other means (a signal); also one
+ * waiting in sigtimedwait().
+ */
   assert(rmt->mp_flags & PARKED);
   cancel_timer(&rmt->mp_park_timer);
-  rmt->mp_flags &= ~PARKED;
+  rmt->mp_flags &= ~(PARKED | SIGWAITING);
 }
 
 /*===========================================================================*
@@ -857,7 +862,7 @@ static int lwp_unpark_one(int leader, lwpid_t lid)
 
   if ((rmt = lwp_find(leader, lid, FALSE)) == NULL)
 	return(ESRCH);
-  if (rmt->mp_flags & PARKED) {
+  if ((rmt->mp_flags & (PARKED | SIGWAITING)) == PARKED) {
 	lwp_unpark_cancel(rmt);
 	reply((int) (rmt - mproc), OK);
   } else
@@ -991,8 +996,114 @@ static void park_timeout(int arg)
   if ((rmt->mp_flags & (IN_USE | PARKED)) != (IN_USE | PARKED) ||
       rmt->mp_endpoint != arg)
 	return;
+  if (rmt->mp_flags & SIGWAITING) {
+	rmt->mp_flags &= ~(PARKED | SIGWAITING);
+	reply(slot, EAGAIN);		/* sigtimedwait() */
+	return;
+  }
   rmt->mp_flags &= ~PARKED;
   reply(slot, ETIMEDOUT);
+}
+
+/*===========================================================================*
+ *				sigwait_take				     *
+ *===========================================================================*/
+static int sigwait_take(struct mproc *rmp, sigset_t *set)
+{
+/* A signal of 'set' pending for the thread 'rmp' itself, else for its
+ * process: no longer pending, returned.  0 if there is none.
+ */
+  struct mproc *rmx;
+  int i, pass;
+
+  for (pass = 0; pass < 2; pass++) {
+	if (pass == 0)
+		rmx = rmp;
+	else if (rmp->mp_flags & LWP)
+		rmx = &mproc[rmp->mp_leader];
+	else
+		break;
+	for (i = 1; i < _NSIG; i++) {
+		if (sigismember(set, i) && sigismember(&rmx->mp_sigpending, i)) {
+			sigdelset(&rmx->mp_sigpending, i);
+			sigdelset(&rmx->mp_ksigpending, i);
+			return(i);
+		}
+	}
+  }
+  return(0);
+}
+
+/*===========================================================================*
+ *				do_sigtimedwait				     *
+ *===========================================================================*/
+int do_sigtimedwait(void)
+{
+/* sigtimedwait(2): take a signal of the set that is pending for the calling
+ * thread or its process, else wait for one, at most for the (relative)
+ * timeout.  The wait is a park (PARKED + SIGWAITING): a caught signal that
+ * is not in the set interrupts it with EINTR, as it does a park.  Returns
+ * the signal number; EAGAIN when the time is up.
+ */
+  sigset_t set;
+  clock_t ticks = 0;
+  int r, signo;
+
+  set = m_in.m_lc_pm_sigwait.set;
+  sigdelset(&set, SIGKILL);
+  sigdelset(&set, SIGSTOP);
+
+  if ((signo = sigwait_take(mp, &set)) > 0)
+	return(signo);
+
+  if (m_in.m_lc_pm_sigwait.timeout != 0) {
+	if ((r = park_ticks(CLOCK_MONOTONIC, 0, m_in.m_lc_pm_sigwait.timeout,
+	    &ticks)) != OK)
+		return(r);
+	if (ticks == 0)
+		return(EAGAIN);
+	set_timer(&mp->mp_park_timer, ticks, park_timeout, mp->mp_endpoint);
+  }
+  mp->mp_sigwait = set;
+  mp->mp_flags |= PARKED | SIGWAITING;
+  return(SUSPEND);
+}
+
+/*===========================================================================*
+ *				lwp_sigwaiter				     *
+ *===========================================================================*/
+struct mproc *lwp_sigwaiter(struct mproc *rmp, int signo)
+{
+/* The thread that takes 'signo', sent to 'rmp', in sigtimedwait(): 'rmp'
+ * itself, or for a signal to a process any of its threads.  NULL if none
+ * waits for it.
+ */
+  struct mproc *rmt;
+  int leader;
+
+  if ((rmp->mp_flags & (PARKED | SIGWAITING)) == (PARKED | SIGWAITING) &&
+      sigismember(&rmp->mp_sigwait, signo))
+	return(rmp);
+  if ((rmp->mp_flags & LWP) || rmp->mp_nlwps == 0)
+	return(NULL);		/* a signal for one thread, or no threads */
+
+  leader = (int) (rmp - mproc);
+  for (rmt = lwp_next(NULL, leader); rmt != NULL; rmt = lwp_next(rmt, leader))
+	if (lwp_live(rmt) &&
+	    (rmt->mp_flags & (PARKED | SIGWAITING)) == (PARKED | SIGWAITING) &&
+	    sigismember(&rmt->mp_sigwait, signo))
+		return(rmt);
+  return(NULL);
+}
+
+/*===========================================================================*
+ *				lwp_sigwait_deliver			     *
+ *===========================================================================*/
+void lwp_sigwait_deliver(struct mproc *rmt, int signo)
+{
+/* 'rmt' waits in sigtimedwait() for 'signo': its call returns it. */
+  lwp_unpark_cancel(rmt);
+  reply((int) (rmt - mproc), signo);
 }
 
 /*===========================================================================*
@@ -1151,6 +1262,7 @@ int lwp_call(int call_nr)
   case PM_LWP_SETNAME: case PM_LWP_GETNAME:
   case PM_GETMCONTEXT: case PM_SETMCONTEXT:
   case PM_SIGPROCMASK: case PM_SIGSUSPEND: case PM_SIGRETURN:
+  case PM_SIGTIMEDWAIT:		/* the thread's and the process's signals */
   case PM_SIGACTION:		/* shared actions; lwp_sync_sigstate() */
   case PM_WAIT4:
   case PM_EXEC:			/* runs on the first thread's slot */

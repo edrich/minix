@@ -73,5 +73,6 @@ int (* const call_vec[NR_PM_CALLS])(void) = {
 	CALL(PM_LWP_UNPARK)	= do_lwp_unpark,	/* _lwp_unpark(2) */
 	CALL(PM_LWP_UNPARK_ALL)	= do_lwp_unpark_all,	/* _lwp_unpark_all(2) */
 	CALL(PM_LWP_SETNAME)	= do_lwp_setname,	/* _lwp_setname(2) */
-	CALL(PM_LWP_GETNAME)	= do_lwp_getname	/* _lwp_getname(2) */
+	CALL(PM_LWP_GETNAME)	= do_lwp_getname,	/* _lwp_getname(2) */
+	CALL(PM_SIGTIMEDWAIT)	= do_sigtimedwait	/* sigtimedwait(2) */
 };

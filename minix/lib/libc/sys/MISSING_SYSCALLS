@@ -53,9 +53,6 @@ sigaltstack
 sigqueue
 sigqueueinfo
 sigstack
-sigtimedwait
-sigwait
-sigwaitinfo
 swapctl
 swapon
 sysarch
