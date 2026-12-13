@@ -1386,6 +1386,30 @@ posix_memalign(void **memptr, size_t alignment, size_t size)
     return 0;
 }
 
+#if defined(__minix)
+/* C11 aligned_alloc(): posix_memalign() with errno.  Any power of two is an
+ * alignment we support; smaller than a pointer is served as a pointer's.
+ */
+void *
+aligned_alloc(size_t alignment, size_t size)
+{
+    void *p;
+    int r;
+
+    if (alignment == 0 || ((alignment - 1) & alignment) != 0) {
+	errno = EINVAL;
+	return NULL;
+    }
+    if (alignment < sizeof(void *))
+	alignment = sizeof(void *);
+    if ((r = posix_memalign(&p, alignment, size)) != 0) {
+	errno = r;
+	return NULL;
+    }
+    return p;
+}
+#endif /* defined(__minix) */
+
 void *
 calloc(size_t num, size_t size)
 {
