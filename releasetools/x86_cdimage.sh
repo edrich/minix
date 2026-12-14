@@ -36,11 +36,11 @@ workdir_add_kernel minix_default
 
 # add boot.cfg
 cat >${ROOT_DIR}/boot.cfg <<END_BOOT_CFG
-banner=Welcome to the HyprMinix 4 installation CD
+banner=Welcome to the MINIX 4 installation CD
 banner================================================================================
 banner=
-menu=Regular HyprMinix 4:multiboot /boot/minix_default/kernel bootcd=1 cdproberoot=1
-menu=Regular HyprMinix 4 (with AHCI):multiboot /boot/minix_default/kernel bootcd=1 cdproberoot=1 ahci=yes
+menu=Regular MINIX 4:multiboot /boot/minix_default/kernel bootcd=1 cdproberoot=1
+menu=Regular MINIX 4 (with AHCI):multiboot /boot/minix_default/kernel bootcd=1 cdproberoot=1 ahci=yes
 menu=Edit menu option:edit
 menu=Drop to boot prompt:prompt
 clear=1

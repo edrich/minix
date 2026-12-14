@@ -115,12 +115,16 @@ then
 	latest=`basename \`stat -f "%Y" /boot/minix_latest\``
 fi
 
+# A distribution names itself in /etc/os-release (NAME=...).
+name=`sed -n 's/^NAME="*\([^"]*\)"*$/\1/p' /etc/os-release 2>/dev/null`
+[ -n "$name" ] || name=MINIX
+
 [ -d $DIRSBASE ] && for i in `ls $DIRSBASE/`
 do
 	build_name="`basename $i`"
 	if [ "$build_name" != "$latest" ]
 	then
-		echo "menu=Start HyprMinix 4 ($build_name):load_mods $DIRSBASE/$i/mod*;multiboot $DIRSBASE/$i/kernel rootdevname=$rootdevname $args" >> $TMP
+		echo "menu=Start $name 4 ($build_name):load_mods $DIRSBASE/$i/mod*;multiboot $DIRSBASE/$i/kernel rootdevname=$rootdevname $args" >> $TMP
 	fi
 done
 

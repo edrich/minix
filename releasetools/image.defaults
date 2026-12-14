@@ -18,6 +18,9 @@
 # Installed into /usr/pkg of hd images: mpkg, the minix-ports package
 # manager, when ../minix-ports has built its package.  Empty: none.
 : ${PREINSTALL_PACKAGES=$(ls ../minix-ports/build/${ARCH}/packages/All/mpkg-[0-9]*.tgz 2>/dev/null | tail -1)}
+# A distribution's changes to the hd image (apply_distro_hook): a script
+# run on the image's root directory.  Empty: none, plain MINIX.
+: ${DISTRO_HOOK=}
 
 : ${BUNDLE_SETS=0}
 

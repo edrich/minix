@@ -1,9 +1,11 @@
 20261214:
-	The distribution is called HyprMinix: boot menus ("HyprMinix 4"),
-	the kernel's startup banner, the getty login banner (gettytab) and
-	etc/motd say so.  The system's name for programs is unchanged
-	(uname -s and kern.ostype are "Minix", __minix, target triples), as
-	are file names and the package repository.
+	Distributions: hd images take DISTRO_HOOK=<script>, run on the
+	image's root directory before the file systems are made, to change
+	or add files (e.g. HyprMinix's name in the boot menu, motd, getty
+	banner and /etc/os-release); the file lists follow its changes.
+	update_bootcfg names boot menu entries after NAME in /etc/os-release
+	when there is one.  The OS itself says MINIX again (the HyprMinix
+	branding of 20261214 moved to the hyprminix repository).
 
 20261213:
 	MINIX 4.0.0: OS_RELEASE is 4.0.0 (uname -r, kern.osrelease) and

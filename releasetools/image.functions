@@ -364,6 +364,50 @@ create_ramdisk_image()
 # dependencies are not added: meant for self-contained packages (mpkg).
 #
 # $1 : package files
+# A distribution's changes to the image: DISTRO_HOOK, a script run (sh)
+# in the image's root directory, given it as $1 (RELEASE_VERSION and ARCH
+# in its environment), when everything else is
+# in place (e.g. its name in /etc/os-release, etc/motd and the boot menu).
+# The file lists follow: size and sha256 of the files it changed, entries
+# for files and directories it added (root, 0644, 0755 if executable).
+apply_distro_hook()
+{
+	[ -n "$1" ] || return 0
+	[ -f "$1" ] || { echo "Error: no DISTRO_HOOK $1"; exit 1; }
+	hook=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+	marker=${WORK_DIR}/distro.marker
+	touch $marker
+	(cd ${ROOT_DIR} && RELEASE_VERSION=${RELEASE_VERSION} ARCH=${ARCH} \
+	    sh "$hook" "${ROOT_DIR}") ||
+	    { echo "Error: DISTRO_HOOK $1 failed"; exit 1; }
+	: > ${WORK_DIR}/extra.distro
+	(cd ${ROOT_DIR} && find . -newer $marker \( -type f -o -type d \) | sort) |
+	while read f
+	do
+		if cat ${WORK_DIR}/set* ${WORK_DIR}/extra* 2>/dev/null |
+		    awk -v f="$f" '$1 == f { found = 1 } END { exit !found }'
+		then
+			[ -f "${ROOT_DIR}/$f" ] || continue
+			size=$(wc -c < "${ROOT_DIR}/$f" | tr -d ' ')
+			sum=$(sha256sum < "${ROOT_DIR}/$f" | cut -d' ' -f1)
+			for s in ${WORK_DIR}/set* ${WORK_DIR}/extra*
+			do
+				awk -v f="$f" -v size="$size" -v sum="$sum" '
+				    $1 == f { gsub(/size=[^ ]*/, "size=" size)
+					gsub(/sha256=[^ ]*/, "sha256=" sum) }
+				    { print }' $s > $s.new && mv $s.new $s
+			done
+		elif [ -d "${ROOT_DIR}/$f" ]
+		then
+			echo "$f type=dir uid=0 gid=0 mode=0755" >> ${WORK_DIR}/extra.distro
+		else
+			mode=0644; [ -x "${ROOT_DIR}/$f" ] && mode=0755
+			echo "$f type=file uid=0 gid=0 mode=$mode size=$(wc -c < "${ROOT_DIR}/$f" | tr -d ' ')" >> ${WORK_DIR}/extra.distro
+		fi
+	done
+	echo " * $(basename "$1"): $(cd ${ROOT_DIR} && find . -newer $marker -type f | wc -l | tr -d ' ') files"
+}
+
 preinstall_packages()
 {
 	[ -n "$1" ] || { echo " * PREINSTALL_PACKAGES empty, none"; return 0; }
@@ -518,6 +562,7 @@ usage()
 	echo ""
 	echo "  PACKAGE_DIR           Path to packages to bundle (default: none)"
 	echo "  PREINSTALL_PACKAGES   Packages installed into /usr/pkg (hd image; default: mpkg from ../minix-ports, if built)"
+	echo "  DISTRO_HOOK           Script that changes the hd image's files for a distribution (default: none)"
 	echo "  BUNDLE_PACKAGES       List of packages to bundle (default: none)"
 	echo "  PKG_INFO              Path to 'pkg_info' for bundling (default: pkg_info)"
 	echo ""
