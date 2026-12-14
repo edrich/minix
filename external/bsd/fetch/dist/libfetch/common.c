@@ -514,6 +514,16 @@ fetch_read(conn_t *conn, char *buf, size_t len)
 	}
 
 	for (;;) {
+#if defined(__minix) && defined(WITH_SSL)
+		/*
+		 * Bytes OpenSSL already decrypted are not on the socket:
+		 * waiting for it would stall until more data arrives (at the
+		 * end of a download, until the timeout).
+		 */
+		if (fetchTimeout && conn->ssl != NULL &&
+		    SSL_pending(conn->ssl) > 0)
+			FD_SET(conn->sd, &readfds);
+#endif
 		while (fetchTimeout && !FD_ISSET(conn->sd, &readfds)) {
 			FD_SET(conn->sd, &readfds);
 			gettimeofday(&now, NULL);
