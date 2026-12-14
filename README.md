@@ -58,7 +58,8 @@ it. If your host takes the Super (Windows) key, use **Alt** instead.
 
 | Keys | Action |
 |---|---|
-| Super/Alt + Return | terminal (foot) |
+| Super/Alt + Return | terminal (kitty) |
+| Super/Alt + Shift + Return | lighter terminal (foot) |
 | Super/Alt + W | web browser (cog, WPE WebKit); Ctrl+L address, Ctrl+W close |
 | Super/Alt + B | NetSurf browser |
 | Super/Alt + Q | close the window |
@@ -68,7 +69,8 @@ it. If your host takes the Super (Windows) key, use **Alt** instead.
 | Super/Alt + mouse drag | move (left) / resize (right) a window |
 | Super/Alt + Shift + E | leave Hyprland |
 
-In the terminal you are the user `desk`. `su` makes you root (no
+The **Power** button at the right of the top bar powers off, restarts or
+ends the session (it asks first). In the terminal you are the user `desk`. `su` makes you root (no
 password). Install more software with `mpkg`, from signed packages on
 GitHub (the network comes up by DHCP at boot):
 
@@ -78,7 +80,7 @@ mpkg search editor       # what is there
 mpkg install neovim kitty ripgrep python
 mpkg upgrade             # newer versions of what is installed
 mpkg help
-poweroff                 # shut down
+poweroff                 # shut down (or the Power button)
 ```
 
 The image file is the system's disk: changes stay. Add `,snapshot=on` to
