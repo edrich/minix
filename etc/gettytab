@@ -10,7 +10,7 @@
 # entries, and in cases where getty is called with no table name
 #
 default:\
-	:ce:ck:np:im=\r\n%s/%m (%h) (%t)\r\n\r\n:
+	:ce:ck:np:im=\r\nHyprMinix/%m (%h) (%t)\r\n\r\n:
 
 #
 # Fixed speed entries

@@ -1,3 +1,10 @@
+20261214:
+	The distribution is called HyprMinix: boot menus ("HyprMinix 4"),
+	the kernel's startup banner, the getty login banner (gettytab) and
+	etc/motd say so.  The system's name for programs is unchanged
+	(uname -s and kern.ostype are "Minix", __minix, target triples), as
+	are file names and the package repository.
+
 20261213:
 	MINIX 4.0.0: OS_RELEASE is 4.0.0 (uname -r, kern.osrelease) and
 	OS_REV 400000000 (kern.osrevision).  Binary packages record the

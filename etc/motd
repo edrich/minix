@@ -1,9 +1,12 @@
+Welcome to HyprMinix 4, based on MINIX 3.
+
 Install software with mpkg, for example:
     mpkg search editor
     mpkg install lazygit
 mpkg help lists its commands.
 
-For more information on how to use MINIX, see the wiki:
+For more information on how to use MINIX, on which HyprMinix is based,
+see the wiki:
 https://wiki.minix3.org
 
 We'd like your feedback: https://minix3.org/community/
