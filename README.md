@@ -1,29 +1,116 @@
-# MINIX 3 — Modern Desktop Support
+# HyprMinix
 
-This fork of [MINIX 3](https://www.minix3.org) works to give MINIX the
-low-level support a modern desktop needs, the support Linux provides
-today. It keeps MINIX a microkernel throughout.
+**HyprMinix is MINIX 3 with a modern desktop:** the
+[Hyprland](https://hyprland.org) Wayland compositor, a terminal, a web
+browser and a package manager, on a microkernel that keeps drivers and
+servers as isolated, restartable processes.
 
-The first target is a working **Hyprland** Wayland compositor on MINIX
-3.4.0 (i386), running in QEMU. Hyprland was chosen because it uses almost
-everything a modern Linux desktop needs:
-- kernel modesetting
-- shared-memory buffers
-- event-driven I/O
-- input devices
-- seat management
-- OpenGL
-- threads
+![The HyprMinix desktop](docs/hyprminix-desktop.png)
 
-If Hyprland runs, most other desktop software can run too.
+This repository is the operating system (a fork of
+[MINIX 3](https://www.minix3.org), release 4.0.0). The ported software
+(Hyprland, Mesa, WebKit, toolchains, …) and the package manager live in
+[**edrich/minix-ports**](https://github.com/edrich/minix-ports).
 
-> **Status:** early, active development. The OS groundwork, the graphics
-> device and the Wayland libraries are done and tested. There is no
-> desktop yet. See [Roadmap](#roadmap).
+> **Status:** a working desktop in QEMU on x86-64. Hyprland with
+> animations and blur (Mesa llvmpipe), foot and kitty terminals, Waybar,
+> WPE WebKit and NetSurf browsers, git, neovim, Python, Rust and Go
+> programs, all installable with `mpkg`. No real-hardware graphics, SMP
+> or audio yet. See the [Roadmap](#roadmap).
 
-The amd64 port now boots the kernel, core servers and static ramdisk startup
-under QEMU. See [amd64 bring-up notes](docs/amd64.md) for the reviewed fixes,
-boot smoke tests and remaining work toward a complete 64-bit system.
+---
+
+## Quick start
+
+You need an x86-64 computer with [QEMU](https://www.qemu.org/download/)
+(`qemu-system-x86_64`), about 3 GB of free disk space and 2 GB of memory
+for the virtual machine. On Linux, KVM makes it fast; tested on Linux
+with KVM.
+
+**1. Download and unpack the image** (about 400 MB; 2.1 GB unpacked):
+
+```sh
+V=hyprminix-4.0.0-amd64.img
+curl -LO https://github.com/edrich/minix/releases/download/hyprminix-4.0.0/$V.xz
+curl -LO https://github.com/edrich/minix/releases/download/hyprminix-4.0.0/$V.xz.sha256
+sha256sum -c $V.xz.sha256          # macOS: shasum -a 256 -c $V.xz.sha256
+xz -d $V.xz
+```
+
+**2. Boot it:**
+
+```sh
+qemu-system-x86_64 -machine pc -accel kvm -m 2048 -vga std \
+    -nic user,model=e1000 \
+    -drive file=hyprminix-4.0.0-amd64.img,format=raw
+```
+
+The desktop comes up by itself, about half a minute after the boot menu.
+Without KVM, use `-accel hvf` (macOS on Intel), `-accel whpx` (Windows)
+or `-accel tcg` (anywhere, including Apple Silicon: slow, several
+minutes to the desktop); these are untested. `-machine pc` (IDE disk)
+and `-vga std` (the display MINIX drives) are required.
+
+Click into the QEMU window to give it the mouse; **Ctrl+Alt+G** releases
+it. If your host takes the Super (Windows) key, use **Alt** instead.
+
+**3. Use it:**
+
+| Keys | Action |
+|---|---|
+| Super/Alt + Return | terminal (foot) |
+| Super/Alt + W | web browser (cog, WPE WebKit); Ctrl+L address, Ctrl+W close |
+| Super/Alt + B | NetSurf browser |
+| Super/Alt + Q | close the window |
+| Super/Alt + F / V | fullscreen / floating |
+| Super/Alt + arrows | move focus |
+| Super/Alt + 1..4, + Shift + 1..4 | switch workspace, move window there |
+| Super/Alt + mouse drag | move (left) / resize (right) a window |
+| Super/Alt + Shift + E | leave Hyprland |
+
+In the terminal you are the user `desk`. `su` makes you root (no
+password). Install more software with `mpkg`, from signed packages on
+GitHub (the network comes up by DHCP at boot):
+
+```sh
+su                       # root
+mpkg search editor       # what is there
+mpkg install neovim kitty ripgrep python
+mpkg upgrade             # newer versions of what is installed
+mpkg help
+poweroff                 # shut down
+```
+
+The image file is the system's disk: changes stay. Add `,snapshot=on` to
+the `-drive` option to discard them on exit instead. Root has no password:
+set one with `passwd` before exposing the virtual machine to a network
+(QEMU's default user networking does not accept incoming connections).
+`start-hyprland stop` (as root) ends the session and gives the text
+console back, `start-hyprland disable` keeps it from starting at boot.
+
+---
+
+## What you get
+
+- **Desktop:** Hyprland 0.22 on wlroots, with Waybar, swaybg, rounded
+  corners, shadows, blur and animations through Mesa 24's llvmpipe
+  (software OpenGL with an LLVM JIT). Weston 14 is also available.
+- **Applications:** foot and kitty terminals; WPE WebKit (cog) and
+  NetSurf web browsers, links; git, tig, lazygit, curl, vim, neovim,
+  ripgrep, fd, Python 3.
+- **Languages:** gcc 13 (C, C++20) cross toolchain; Rust (target
+  `x86_64-unknown-minix`, std); Go (`GOOS=minix`). Programs in all three
+  run on MINIX.
+- **Packages:** `mpkg`, a package manager written in Rust: pkgsrc-format
+  binary packages with dependencies, upgrades and removal, from a
+  repository on GitHub Releases whose index is signed (ed25519).
+- **The OS underneath:** a 64-bit (amd64) MINIX with kernel threads,
+  thread-local storage, shared memory mappings, a DRM-style display
+  driver, evdev input and Linux-style event interfaces (`epoll`,
+  `eventfd`, `timerfd`, `signalfd`). Details below.
+
+To programs the system is still MINIX: `uname -s` prints `Minix`, and
+ports target `*-minix`. "HyprMinix" is the name of the distribution.
 
 ---
 
@@ -73,162 +160,131 @@ In concrete terms:
 
 ### Linux parity scorecard
 
-This compares what the Linux desktop stack relies on with what MINIX has
-today. Status: ✅ done, 🟡 partial or emulated, 🚧 planned in the
-roadmap, ❌ missing or open problem.
+This compares what the Linux desktop stack relies on with what HyprMinix
+has. Status: ✅ done, 🟡 partial or emulated, ❌ missing.
 
-| Capability | Linux | MINIX (this fork) |
+| Capability | Linux | HyprMinix |
 |---|---|---|
-| Modern C/C++ toolchain | gcc/clang, C++20+ | ✅ gcc 13.3 + binutils 2.43 cross toolchain (C++17 verified in the guest) |
-| `eventfd` / `timerfd` / `signalfd` | kernel | 🟡 libc emulation (socketpair, multiplexed itimer, pipe); handles the "block the signal" pattern |
-| `epoll` | kernel | 🟡 libc emulation over `poll()`; level-triggered only, no `EPOLLET`; epoll fds can be polled and nested, but not `select()`ed |
-| POSIX shm + writable `MAP_SHARED` files | ✅ | 🟡 works, including sparse files; changes are not written back to disk (not needed for `wl_shm`) |
+| Modern toolchains | gcc/clang, Rust, Go | ✅ gcc 13.3 + binutils 2.43 cross toolchain; Rust nightly with std; Go |
+| Threads | 1:1 kernel threads | ✅ kernel threads behind `libpthread`, ELF TLS on amd64; one CPU (no SMP) |
+| `eventfd` / `timerfd` / `signalfd` | kernel | 🟡 libc emulation (socketpair, multiplexed itimer, pipe) |
+| `epoll` | kernel | 🟡 libc emulation over `poll()`; level-triggered only; epoll fds can be polled and nested |
+| POSIX shm + writable `MAP_SHARED` files | ✅ | 🟡 works, including sparse files; changes are not written back to disk |
 | `mmap` of device memory | ✅ | ✅ character-device `mmap` (`FIOMMAP`) with VM privilege checks |
-| DRM/KMS display | DRM drivers | 🟡 "DRM-lite" `/dev/drm0` for QEMU's Bochs/stdvga card: dumb buffers, mode setting, page flips, vblank events; libdrm emulates the KMS API |
-| Atomic KMS, PRIME/dma-buf | ✅ | ❌ not yet (PRIME is needed for wlroots; planned for Phase 8) |
-| Wayland libraries | ✅ | ✅ libwayland, wayland-protocols, pixman, xkbcommon, libffi |
-| Wayland compositor | ✅ | ✅ Weston 14 on `/dev/drm0` with the pixman renderer: desktop shell, panel, `weston-terminal` with working keyboard and mouse |
-| Fonts and 2D drawing | ✅ | ✅ freetype, fontconfig, cairo, libpng, DejaVu fonts |
-| Input (evdev/libinput) | ✅ | ✅ evdev devices `/dev/input/event0` (keyboards) and `event1` (mice) in the input server; libevdev and libinput ported. No mouse wheel yet |
-| Seat/session (logind, libseat) | ✅ | 🟡 libseat with its no-op backend: opens devices directly, no VT switching |
-| Device discovery (udev) | ✅ | 🟡 `libudev-minix`: the libudev API over a fixed view of the input and display devices; no hotplug |
-| OpenGL / EGL / GBM | Mesa + GPU | 🚧 Phase 7: Mesa 24 softpipe (software) builds; EGL/GBM over DRM-lite dumb buffers (kms_swrast) being brought up |
-| Threads | 1:1 kernel threads | ❌ libmthread only: cooperative user-level threads behind `<pthread.h>` (now with recursive mutexes and zero-initialized locks), so one blocking system call stalls the whole process. This is the main open problem |
-| GPU acceleration, real hardware display | ✅ | ❌ out of scope for now (QEMU first) |
-| Audio, USB HID, power management | ✅ | ❌ not started |
+| DRM/KMS display | DRM drivers | 🟡 "DRM-lite" `/dev/drm0` for QEMU's Bochs/stdvga card: dumb buffers, mode setting, page flips, vblank events, PRIME buffer sharing; libdrm emulates the KMS API |
+| Wayland compositor | ✅ | ✅ Hyprland (wlroots) and Weston |
+| OpenGL / EGL / GBM | Mesa + GPU | 🟡 Mesa 24 llvmpipe (software), EGL and GBM over DRM-lite |
+| Input (evdev/libinput) | ✅ | ✅ evdev devices in the input server, libevdev and libinput; PS/2 keyboard and mouse with wheel |
+| Seat/session (logind, libseat) | ✅ | 🟡 libseat with its no-op backend; no VT switching |
+| Device discovery (udev) | ✅ | 🟡 `libudev-minix`: the libudev API over a fixed device list; no hotplug |
+| Packages | apt, dnf, … | ✅ `mpkg` with signed repositories |
+| GPU acceleration, real hardware display | ✅ | ❌ QEMU's display only |
+| SMP, audio, USB HID, power management | ✅ | ❌ not started |
 
 ---
 
 ## Roadmap
 
 Each phase has a gate: a test that must pass inside MINIX under QEMU
-before the phase counts as done. Details, notes and known problems are in
-[`PLAN.md`](PLAN.md).
+before the phase counts as done.
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0 | Headless QEMU test harness | ✅ done |
-| 1 | Modern cross toolchain (`i586-elf32-minix` gcc 13) | ✅ done |
-| 2 | libc and VM gaps: event fds, shm, writable shared `mmap` | ✅ done |
-| 3 | Graphics device: DRM-lite driver, device `mmap`, libdrm port | ✅ done |
-| 4 | Wayland library stack, epoll, pthread compatibility | ✅ done |
-| 5 | Input: evdev devices, libinput, libseat, libudev replacement | ✅ done |
-| 6 | **Weston** with software rendering: first usable desktop | ✅ done |
-| 7 | OpenGL: Mesa softpipe, EGL, GBM | 🚧 in progress |
-| 8 | **Hyprland**: PRIME, wlroots, Hyprland port | planned |
-| 9 | Session integration: foot terminal, fonts, config, image packaging | planned |
+| 0 | Headless QEMU test harness | ✅ |
+| 1 | Modern cross toolchain (gcc 13) | ✅ |
+| 2 | libc and VM gaps: event fds, shm, writable shared `mmap` | ✅ |
+| 3 | Graphics device: DRM-lite driver, device `mmap`, libdrm | ✅ |
+| 4 | Wayland library stack, epoll, pthread compatibility | ✅ |
+| 5 | Input: evdev, libinput, libseat, libudev replacement | ✅ |
+| 6 | Weston with software rendering | ✅ |
+| 7 | OpenGL: Mesa, EGL, GBM | ✅ |
+| 8 | **Hyprland**: PRIME, wlroots, Hyprland | ✅ |
+| 9 | Session: foot, fonts, configuration, desktop image | ✅ |
+| 10 | Applications: git, vim, links, NetSurf | ✅ |
+| 11 | Desktop polish: Waybar, wallpaper, mouse wheel, … | 🚧 ongoing |
+| 12 | Faster graphics: llvmpipe | ✅ |
+| 13 | Kernel threads; WPE WebKit browser | ✅ |
+| 14 | Rust target and Rust programs | 🚧 std and crates work; more ports |
+| 15 | kitty terminal | ✅ |
+| 16 | Go | ✅ |
+| 17 | Package manager (`mpkg`), desktop from packages, HyprMinix image | ✅ |
 
-After Hyprland, possible next steps include:
-- kernel-supported threads
-- display drivers for real hardware
-- more input devices
-- audio
-- shrinking the patch set so stock upstream releases build unchanged
+The amd64 (x86-64) port is the main architecture; i386 support stays in
+the tree but is no longer built or tested. Possible next steps: SMP,
+display drivers for real hardware, audio, more ports (Firefox needs
+Rust), and shrinking the patch set.
 
 ---
 
-## Getting started
+## Building from source
 
 All host-side work runs inside a Docker container (`minix-dev`, Debian
-12), so build results do not depend on the host distribution. Build
-inside the container; the results also run on the host. Details:
+12), so build results do not depend on the host distribution. Details:
 [`docker/README.md`](docker/README.md).
 
 ```sh
-# One-time: build the dev container image
-docker/dev.sh image
-
-# Build the OS and a bootable disk image (-> minix_x86.img)
-docker/dev.sh env OBJ=../obj.docker.i386 JOBS=$(nproc) ./releasetools/x86_hdimage.sh
-
-# Boot it headless and run a command inside MINIX
-docker/dev.sh ./releasetools/x86_qemu.py --raw --cmd 'uname -a'
-
-# Run this project's regression tests inside MINIX
-docker/dev.sh ./releasetools/x86_qemu.py --raw \
-    --cmd 'cd /usr/tests/minix-posix && ./run -t "95 96 97 98"'
-```
-
-### The QEMU harness
-
-`releasetools/x86_qemu.py` (wrapper: `x86_qemu.sh`):
-- boots `minix_x86.img` headless and logs in as root over a serial
-  console;
-- can attach an ext2 "payload" disk with test binaries (`--payload`);
-- runs `--cmd` commands and checks for `--expect` text;
-- can capture the screen (`--screendump`).
-
-Exit status 0 means every command succeeded. All of this project's gates
-use it.
-
-### Ports (third-party desktop software)
-
-The cross toolchain and the ported libraries live outside the OS build,
-in a separate repository:
-[**edrich/minix-ports**](https://github.com/edrich/minix-ports). It
-contains:
-- `build-toolchain.sh`
-- `build-port.sh <name>`
-- per-port recipes and MINIX patches
-- gate scripts such as `test-drm.sh`, `test-wayland.sh`, `test-hyprland.sh`
-  and `test-foot.sh`
-
-Check it out next to this repository, which must be in a directory named
-`minix`; the ports scripts find the OS tree at `../minix` and the build
-output at `../obj.docker.i386`:
-
-```sh
-git clone git@github.com:edrich/minix.git
+git clone https://github.com/edrich/minix.git
 git clone https://github.com/edrich/minix-ports.git
-# -> ./minix  ./minix-ports  (and later ./obj.docker.i386)
+cd minix
+docker/dev.sh image                    # one-time: the dev container
+
+# The OS and a bootable disk image (-> minix_amd64.img)
+docker/dev.sh env ARCH=amd64 OBJ=../obj.docker.amd64 JOBS=$(nproc) \
+    ./releasetools/x86_hdimage.sh
+
+# Boot it headless and run a command inside
+docker/dev.sh ./releasetools/x86_qemu.py --arch amd64 --raw --cmd 'uname -a'
 ```
 
-Port changes are committed to minix-ports, not here. Ports install under
-`/usr/pkg` in the guest. See the
-[minix-ports README](https://github.com/edrich/minix-ports#readme).
+The image comes with `mpkg` when the ports have been built (see below);
+on a network, `mpkg install minix-desktop` turns it into the desktop.
+
+The ports, the cross toolchains, the packages and the desktop image are
+built in `../minix-ports`: see its
+[README](https://github.com/edrich/minix-ports#readme). In short,
+`build-toolchain.sh` and `build-port.sh <name>` build, `pkg/mkpkgs.py`
+packages, `run-hyprland.sh` makes and boots the desktop image, and
+`pkg/release-image.sh` makes the downloadable HyprMinix image.
+
+### Tests
+
+`releasetools/x86_qemu.py` boots an image headless, logs in over a
+serial console, can attach a disk with test files (`--payload`), runs
+`--cmd` commands and checks for `--expect` text; it can capture the
+screen and send keys and mouse input. Exit status 0 means every command
+succeeded. All gates use it (`test-*.sh` in minix-ports). The MINIX
+regression suite runs inside the guest:
+`cd /usr/tests/minix-posix && ./run`.
 
 ---
 
-## What changed in the OS so far
+## What changed in the OS
 
-These are the main in-tree changes. The full list is in
-[`PLAN.md`](PLAN.md), and upgrade notes are in
-[`docs/UPDATING`](docs/UPDATING).
+The full list is in [`PLAN.md`](PLAN.md); upgrade notes are in
+[`docs/UPDATING`](docs/UPDATING), the amd64 port in
+[`docs/amd64.md`](docs/amd64.md).
 
-- **Build:** cross-builds with modern host compilers (GCC 10+); Docker dev
-  environment; process start-up supports both `.init_array` and the
-  legacy `_init`.
-- **VM / VFS:**
-  - writable `MAP_SHARED` file mappings, including sparse files;
-  - `EACCES` for writable shared mappings of read-only fds;
-  - `mmap()` of character devices through a driver `FIOMMAP` ioctl.
-- **PM:** fork children start with no pending signals, as POSIX requires.
-- **Kernel/VM:** fixed a long-standing bug where stale temporary mappings
-  used for copies between address spaces could silently send system call
-  results to the wrong memory (it showed up as lost `fstat`/`read`
-  results and a hanging test after a fork).
-- **Kernel:** fixed random whole-system freezes under KVM, where the idle
-  loop could halt the CPU with interrupts disabled.
-- **libc:**
-  - `eventfd`, `timerfd`, `signalfd` (including blocked signals), `epoll`;
-  - `shm_open`/`shm_unlink` (over `/dev/shm`), `msync`, `pthread_sigmask`;
-  - `select()` restarts after signals with `SA_RESTART`, as POSIX
-    requires;
-  - `poll()` on an epoll fd reports it ready when a member is, so epoll
-    fds can be polled and nested.
-- **Threads:** `<pthread.h>` and `libpthread` on top of libmthread; gcc
-  accepts `-pthread`; mutex types (recursive, error-checking) and
-  zero-initialized mutexes and condition variables.
-- **More libc:** `posix_fadvise`, `strchrnul`, C11 `static_assert`.
-- **Drivers:** `bochs`, the DRM-lite display driver for QEMU/Bochs stdvga
-  (`/dev/drm0`, major 18).
-- **Input:** the input server offers Linux evdev devices
-  (`/dev/input/event0` for keyboards, `event1` for mice); the PS/2 mouse
-  driver reports Y movement in the HID direction.
-- **Tests:** `test95` (shared mmap), `test96` (eventfd/timerfd/signalfd),
-  `test97` (device mmap and DRM-lite), `test98` (epoll), `test99`
-  (evdev devices, optionally with real keyboard and mouse input),
-  `test100` (pthread mutex types and initialization).
+- **amd64:** a native 64-bit (LP64) port of the kernel, servers, drivers,
+  libraries and boot path.
+- **Threads:** kernel-scheduled threads (each thread a process-table
+  slot in the kernel and the servers, sharing its leader's address
+  space), `libpthread` on top, ELF thread-local storage.
+- **VM / VFS:** writable `MAP_SHARED` file mappings; `mmap()` of
+  character devices (`FIOMMAP`); `MAP_ALIGNED`, `mprotect` with
+  `PROT_NONE` guard pages; `*at()` system calls.
+- **Kernel:** fixed stale copy windows that sent system call results to
+  the wrong memory, and idle freezes under KVM.
+- **libc:** `eventfd`, `timerfd`, `signalfd`, `epoll`, `shm_open`,
+  `sigaltstack` with `SA_SIGINFO`, `posix_memalign`, and more.
+- **Drivers:** `bochs`, the DRM-lite display driver for QEMU's
+  Bochs/stdvga card (`/dev/drm0`); evdev devices in the input server;
+  PS/2 mouse wheel.
+- **Networking:** base `ftp` and libfetch work with GitHub's HTTPS
+  downloads.
+- **Release:** 4.0.0, named HyprMinix in the boot menu, banners and motd;
+  the image comes with `mpkg`.
+- **Tests:** new regression tests `test95` and up (shared mmap, event
+  fds, device mmap, epoll, evdev, threads, …).
 
 ## Repository layout
 
