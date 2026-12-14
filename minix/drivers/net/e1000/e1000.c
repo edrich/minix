@@ -655,6 +655,19 @@ e1000_stop(void)
 
 	E1000_DEBUG(3, ("%s: stop()\n", netdriver_name()));
 
+	/*
+	 * Quiesce the card before the reset: an emulated e1000 (QEMU) ignores
+	 * CTRL.RST, and would go on receiving into our (freed) buffers and
+	 * keep its interrupt line asserted after we are gone.  On a shared
+	 * level-triggered line that is an interrupt storm for the other
+	 * drivers on it.  So stop receiving and transmitting, mask every
+	 * interrupt cause and clear the pending ones (ICR clears on read).
+	 */
+	e1000_reg_unset(e, E1000_REG_RCTL, E1000_REG_RCTL_EN);
+	e1000_reg_unset(e, E1000_REG_TCTL, E1000_REG_TCTL_EN);
+	e1000_reg_write(e, E1000_REG_IMC, 0xffffffff);
+	(void)e1000_reg_read(e, E1000_REG_ICR);
+
 	e1000_reset_hw(e);
 }
 
