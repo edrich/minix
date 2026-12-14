@@ -44,6 +44,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <errno.h>
+#include <limits.h>
 
 #include "common.h"
 #include "testcache.h"
@@ -872,6 +874,55 @@ softfault_partial(void)
 	close(fd);
 }
 
+/*
+ * More mapped files than OPEN_MAX at once.  VM keeps a file descriptor of
+ * its own for every mapped file, for all processes together; with only
+ * OPEN_MAX of them a desktop (compositor, browser, terminal) ran out and
+ * file mmap() failed with EMFILE.  Each file is mapped once and its own
+ * descriptor closed, so only VM's descriptors stay.
+ */
+#define MANYMAPS	(OPEN_MAX * 2 + 10)
+
+static void
+many_mapped_files(void)
+{
+	static char *maps[MANYMAPS];
+	char name[32], *buf;
+	int i, fd;
+
+	subtest = 8;
+
+	if ((buf = malloc(PAGE_SIZE)) == NULL) e(1);
+
+	for (i = 0; i < MANYMAPS; i++) {
+		snprintf(name, sizeof(name), "manymap%d", i);
+		if ((fd = open(name, O_CREAT | O_TRUNC | O_RDWR, 0644)) < 0)
+			e(2);
+		memset(buf, 'a' + i % 26, PAGE_SIZE);
+		memcpy(buf, &i, sizeof(i));
+		if (write(fd, buf, PAGE_SIZE) != PAGE_SIZE) e(3);
+		maps[i] = mmap(NULL, PAGE_SIZE, PROT_READ, MAP_PRIVATE | MAP_FILE,
+		    fd, 0);
+		if (maps[i] == MAP_FAILED) {
+			printf("mmap of file %d: %s\n", i, strerror(errno));
+			e(4);
+			break;
+		}
+		if (close(fd) != 0) e(5);
+		if (unlink(name) != 0) e(6);
+	}
+
+	/* All still mapped: each shows its own file. */
+	for (i = 0; i < MANYMAPS && maps[i] != MAP_FAILED; i++) {
+		if (memcmp(maps[i], &i, sizeof(i)) != 0) e(7);
+		if (maps[i][PAGE_SIZE - 1] != 'a' + i % 26) e(8);
+	}
+	for (i = 0; i < MANYMAPS && maps[i] != MAP_FAILED; i++)
+		if (munmap(maps[i], PAGE_SIZE) != 0) e(9);
+
+	free(buf);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -896,6 +947,8 @@ main(int argc, char *argv[])
 	test_memory_types_vs_operations();
 
 	softfault_partial();
+
+	many_mapped_files();
 
 	makefiles(MAXFILES);
 

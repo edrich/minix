@@ -126,8 +126,19 @@ int get_fd(struct fproc *rfp, int start, mode_t bits, int *k, struct filp **fpt)
 	}
   }
 
+  /* VM: then its extra descriptors (fd_slot()). */
+  if (i >= OPEN_MAX && rfp == fproc_addr(VM_PROC_NR)) {
+	for (i = OPEN_MAX; i < VM_OPEN_MAX; i++) {
+		if (vm_xfilp[i - OPEN_MAX] == NULL) {
+			*k = i;
+			break;
+		}
+	}
+	if (i >= VM_OPEN_MAX) return(EMFILE);
+  }
+
   /* Check to see if a file descriptor has been found. */
-  if (i >= OPEN_MAX) return(EMFILE);
+  else if (i >= OPEN_MAX) return(EMFILE);
 
   /* If we don't care about a filp, return now */
   if (fpt == NULL) return(OK);
@@ -172,6 +183,22 @@ get_filp(
 
 
 /*===========================================================================*
+ *				fd_slot					     *
+ *===========================================================================*/
+struct filp **
+fd_slot(struct fproc *rfp, int fd)
+{
+/* The slot of descriptor 'fd' of 'rfp': its fd table, or for VM's descriptors
+ * from OPEN_MAX on, vm_xfilp[].  NULL if 'fd' is out of range.
+ */
+  if (fd >= 0 && fd < OPEN_MAX)
+	return &rfp->fp_filp[fd];
+  if (fd >= OPEN_MAX && fd < VM_OPEN_MAX && rfp == fproc_addr(VM_PROC_NR))
+	return &vm_xfilp[fd - OPEN_MAX];
+  return NULL;
+}
+
+/*===========================================================================*
  *				get_filp2				     *
  *===========================================================================*/
 struct filp *
@@ -184,13 +211,15 @@ get_filp2(
 /* See if 'fild' refers to a valid file descr.  If so, return its filp ptr. */
   struct filp *filp;
 
+  struct filp **slot;
+
   filp = NULL;
-  if (fild < 0 || fild >= OPEN_MAX)
+  if ((slot = fd_slot(rfp, fild)) == NULL)
 	err_code = EBADF;
-  else if (locktype != VNODE_OPCL && rfp->fp_filp[fild] != NULL &&
-		rfp->fp_filp[fild]->filp_mode == FILP_CLOSED)
+  else if (locktype != VNODE_OPCL && *slot != NULL &&
+		(*slot)->filp_mode == FILP_CLOSED)
 	err_code = EIO; /* disallow all use except close(2) */
-  else if ((filp = rfp->fp_filp[fild]) == NULL)
+  else if ((filp = *slot) == NULL)
 	err_code = EBADF;
   else if (locktype != VNODE_NONE)	/* Only lock the filp if requested */
 	lock_filp(filp, locktype);	/* All is fine */

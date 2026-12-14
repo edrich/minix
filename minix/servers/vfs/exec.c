@@ -338,12 +338,12 @@ int pm_exec(vir_bytes path, size_t path_len, vir_bytes frame, size_t frame_len,
 			major(vp->v_dev) != MEMORY_MAJOR) {
 		int newfd = -1;
 		if(get_fd(vmfp, 0, R_BIT, &newfd, &newfilp) == OK) {
-			assert(newfd >= 0 && newfd < OPEN_MAX);
-			assert(!vmfp->fp_filp[newfd]);
+			assert(fd_slot(vmfp, newfd) != NULL);
+			assert(!*fd_slot(vmfp, newfd));
 			newfilp->filp_count = 1;
 			newfilp->filp_vno = vp;
 			newfilp->filp_flags = O_RDONLY;
-			vmfp->fp_filp[newfd] = newfilp;
+			*fd_slot(vmfp, newfd) = newfilp;
 			/* dup_vnode(vp); */
 			execi.vmfd = newfd;
 			execi.args.memmap = vfs_memmap;

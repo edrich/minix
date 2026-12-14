@@ -11,6 +11,7 @@
 
 /* File System global variables */
 EXTERN struct fproc *fp;	/* pointer to caller's fproc struct */
+EXTERN struct filp *vm_xfilp[VM_OPEN_MAX - OPEN_MAX]; /* VM's fds >= OPEN_MAX */
 EXTERN int susp_count;		/* number of procs suspended on pipe */
 EXTERN int nr_locks;		/* number of locks currently in place */
 EXTERN int reviving;		/* number of pipe processes to be revived */

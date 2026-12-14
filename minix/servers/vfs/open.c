@@ -703,11 +703,12 @@ close_fd(struct fproc * rfp, int fd_nr, int may_suspend)
   /* first, make all future get_filp2()'s fail; otherwise
    * we might try to close the same fd in different threads
    */
-  rfp->fp_filp[fd_nr] = NULL;
+  *fd_slot(rfp, fd_nr) = NULL;
 
   r = close_filp(rfilp, may_suspend);
 
-  FD_CLR(fd_nr, &rfp->fp_cloexec_set);
+  if (fd_nr < OPEN_MAX)
+	FD_CLR(fd_nr, &rfp->fp_cloexec_set);
 
   /* Check to see if the file is locked.  If so, release all locks. */
   if (nr_locks > 0) {

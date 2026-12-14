@@ -3,13 +3,13 @@
 
 /* Tables sizes */
 
-#define NR_INODES        512    /* # slots in "in core" inode table;
+#define NR_INODES        2048    /* # slots in "in core" inode table;
 				 * should be more or less the same as
 				 * NR_VNODES in vfs
 				 */
 #define GETDENTS_BUFSIZ  257
 
-#define INODE_HASH_LOG2   7     /* 2 based logarithm of the inode hash size */
+#define INODE_HASH_LOG2   9     /* 2 based logarithm of the inode hash size */
 #define INODE_HASH_SIZE   ((unsigned long)1<<INODE_HASH_LOG2)
 #define INODE_HASH_MASK   (((unsigned long)1<<INODE_HASH_LOG2)-1)
 

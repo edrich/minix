@@ -368,7 +368,7 @@ int dupvm(struct fproc *rfp, int pfd, int *vmfd, struct filp **newfilp)
 
 	f->filp_count++;
 	assert(f->filp_count > 0);
-	vmf->fp_filp[procfd] = f;
+	*fd_slot(vmf, procfd) = f;
 
 	*newfilp = f;
 

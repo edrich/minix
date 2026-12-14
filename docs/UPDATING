@@ -1,4 +1,11 @@
 20261214:
+	VM may map up to 1792 files at once (all processes together; it
+	was OPEN_MAX, 255, and a desktop ran out: mmap() of a file failed
+	with EMFILE).  VFS has 2048 filps and vnodes, MFS and ext2 2048
+	in-core inodes.  Rebuild and install vfs, mfs, ext2, procfs and is
+	(the last two include VFS's headers) together: make hdboot.
+
+20261214:
 	Distributions: hd images take DISTRO_HOOK=<script>, run on the
 	image's root directory before the file systems are made, to change
 	or add files (e.g. HyprMinix's name in the boot menu, motd, getty

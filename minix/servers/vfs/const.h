@@ -2,10 +2,17 @@
 #define __VFS_CONST_H__
 
 /* Tables sizes */
-#define NR_FILPS        1024	/* # slots in filp table */
+#define NR_FILPS        2048	/* # slots in filp table */
 #define NR_LOCKS           8	/* # slots in the file locking table */
 #define NR_MNTS           16 	/* # slots in mount table */
-#define NR_VNODES       1024	/* # slots in vnode table */
+#define NR_VNODES       2048	/* # slots in vnode table */
+
+/* VM holds a file descriptor of its own for every file that is mapped
+ * (dupvm(), one per file for all processes together: a desktop maps more
+ * than OPEN_MAX files).  Its descriptors from OPEN_MAX on are in vm_xfilp[]
+ * (fd_slot()).
+ */
+#define VM_OPEN_MAX     1792
 #define NR_WTHREADS	   9	/* # slots in worker thread table */
 #define NR_SOCKDEVS	   8	/* # slots in smap table */
 

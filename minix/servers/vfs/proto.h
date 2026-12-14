@@ -84,6 +84,7 @@ int get_fd(struct fproc *rfp, int start, mode_t bits, int *k,
 	struct filp **fpt);
 struct filp *get_filp(int fild, tll_access_t locktype);
 struct filp *get_filp2(struct fproc *rfp, int fild, tll_access_t locktype);
+struct filp **fd_slot(struct fproc *rfp, int fd);
 void lock_filp(struct filp *filp, tll_access_t locktype);
 void unlock_filp(struct filp *filp);
 void unlock_filps(struct filp *filp1, struct filp *filp2);
