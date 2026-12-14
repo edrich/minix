@@ -521,9 +521,6 @@ void arch_proc_init(struct proc *pr, const reg_t ip, const reg_t sp,
 }
 
 static int oxpcie_mapping_index = -1,
-	lapic_mapping_index = -1,
-	ioapic_first_index = -1,
-	ioapic_last_index = -1,
 	video_mem_mapping_index = -1,
 	usermapped_glo_index = -1,
 	usermapped_index = -1, first_um_idx = -1;
@@ -555,16 +552,6 @@ int arch_phys_map(const int index,
 		if(usermapped_glo_index != -1)
 			first_um_idx = usermapped_glo_index;
 
-#ifdef USE_APIC
-		if(lapic_addr)
-			lapic_mapping_index = freeidx++;
-		if (ioapic_enabled) {
-			ioapic_first_index = freeidx;
-			assert(nioapics > 0);
-			freeidx += nioapics;
-			ioapic_last_index = freeidx-1;
-		}
-#endif
 
 #ifdef CONFIG_OXPCIE
 		if((ser_var = env_get("oxpcie"))) {
@@ -600,26 +587,6 @@ int arch_phys_map(const int index,
 		*flags = VMMF_WRITE;
 		return OK;
 	}
-#ifdef USE_APIC
-	else if (index == lapic_mapping_index) {
-		/* map the local APIC if enabled */
-		if (!lapic_addr)
-			return EINVAL;
-		*addr = lapic_addr;
-		*len = 4 << 10 /* 4kB */;
-		*flags = VMMF_UNCACHED | VMMF_WRITE;
-		return OK;
-	}
-	else if (ioapic_enabled && index >= ioapic_first_index && index <= ioapic_last_index) {
-		int ioapic_idx = index - ioapic_first_index;
-		*addr = io_apic[ioapic_idx].paddr;
-		assert(*addr);
-		*len = 4 << 10 /* 4kB */;
-		*flags = VMMF_UNCACHED | VMMF_WRITE;
-		printf("ioapic map: addr 0x%lx\n", *addr);
-		return OK;
-	}
-#endif
 
 #if CONFIG_OXPCIE
 	if(index == oxpcie_mapping_index) {
@@ -635,19 +602,6 @@ int arch_phys_map(const int index,
 
 int arch_phys_map_reply(const int index, const vir_bytes addr)
 {
-#ifdef USE_APIC
-	/* if local APIC is enabled */
-	if (index == lapic_mapping_index && lapic_addr) {
-		lapic_addr_vaddr = addr;
-		return OK;
-	}
-	else if (ioapic_enabled && index >= ioapic_first_index &&
-		index <= ioapic_last_index) {
-		int i = index - ioapic_first_index;
-		io_apic[i].vaddr = addr;
-		return OK;
-	}
-#endif
 
 #if CONFIG_OXPCIE
 	if (index == oxpcie_mapping_index) {

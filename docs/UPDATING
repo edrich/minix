@@ -6,6 +6,13 @@
 	(the last two include VFS's headers) together: make hdboot.
 
 20261214:
+	amd64: the local and I/O APIC are built in (MKAPIC=yes) and used
+	when booted with no_apic=0; the default is still the 8259 PIC and
+	the 8253 timer.  Interrupt source overrides come from the ACPI
+	MADT.  The pci driver no longer panics in APIC mode without the
+	ACPI driver: it then uses the interrupt lines the BIOS assigned.
+
+20261214:
 	Distributions: hd images take DISTRO_HOOK=<script>, run on the
 	image's root directory before the file systems are made, to change
 	or add files (e.g. HyprMinix's name in the boot menu, motd, getty

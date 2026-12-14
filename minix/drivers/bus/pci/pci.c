@@ -888,6 +888,9 @@ do_isabridge(int busind)
 	return 0;
 }
 
+/* PCI interrupt routing comes from the ACPI driver (APIC mode with ACPI). */
+static int acpi_irqs;
+
 static int
 derive_irq(struct pcidev * dev, int pin)
 {
@@ -914,7 +917,7 @@ record_irq(int devind)
 	ilr= __pci_attr_r8(devind, PCI_ILR);
 	ipr= __pci_attr_r8(devind, PCI_IPR);
 
-	if (ipr && machine.apic_enabled) {
+	if (ipr && acpi_irqs) {
 		int irq;
 
 		irq = acpi_get_irq(pcidev[devind].pd_busnr,
@@ -1912,7 +1915,7 @@ do_pcibridge(int busind)
 			panic("unknown PCI-PCI bridge type: %d", type);
 		}
 
-		if (machine.apic_enabled)
+		if (acpi_irqs)
 			acpi_map_bridge(pcidev[devind].pd_busnr,
 					pcidev[devind].pd_dev, sbusn);
 
@@ -2121,9 +2124,17 @@ sef_cb_init(int type, sef_init_info_t *info)
 		printf("PCI: no machine\n");
 		return ENODEV;
 	}
-	if (machine.apic_enabled &&
-			acpi_init() != OK) {
-		panic("PCI: Cannot use APIC mode without ACPI!\n");
+	if (machine.apic_enabled) {
+		if (acpi_init() == OK)
+			acpi_irqs = 1;
+		else
+			/* No ACPI driver (amd64): the BIOS's interrupt line
+			 * of each device, an ISA IRQ, which the kernel routes
+			 * through the I/O APIC as ACPI's interrupt source
+			 * overrides say (level triggered for PCI).
+			 */
+			printf("PCI: APIC mode without ACPI driver: "
+				"using the BIOS's interrupt lines\n");
 	}
 
 	/* Only Intel (compatible) PCI controllers are supported at the

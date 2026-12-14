@@ -136,7 +136,12 @@ int init_local_timer(unsigned freq)
 		unsigned cpu = cpuid;
 		tsc_per_ms[cpu] = (unsigned)(cpu_get_freq(cpu) / 1000);
 		tsc_per_tick[cpu] = (unsigned)(cpu_get_freq(cpu) / system_hz);
-		lapic_set_timer_one_shot(1000000 / system_hz);
+		/* Periodic, not one-shot: a one-shot timer is re-armed on
+		 * every return to user mode (restart_local_timer), and the
+		 * count register read that takes is an emulated device
+		 * access under a hypervisor, on every kernel exit.
+		 */
+		lapic_set_timer_periodic(system_hz);
 	} else {
 		DEBUGBASIC(("Initiating legacy i8253 timer\n"));
 #else
@@ -167,11 +172,9 @@ void stop_local_timer(void)
 
 void restart_local_timer(void)
 {
-#ifdef USE_APIC
-	if (lapic_addr) {
-		lapic_restart_timer();
-	}
-#endif
+	/* The local APIC timer is periodic (init_local_timer): nothing to
+	 * re-arm; the 8253 runs on by itself.
+	 */
 }
 
 int register_local_timer_handler(const irq_handler_t handler)

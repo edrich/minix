@@ -158,5 +158,7 @@ void acpi_poweroff(void);
 struct acpi_madt_ioapic * acpi_get_ioapic_next(void);
 /* same as above for local APICs */
 struct acpi_madt_lapic * acpi_get_lapic_next(void);
+/* same as above for interrupt source overrides */
+struct acpi_madt_int_src * acpi_get_int_src_next(void);
 
 #endif /* __ACPI_H__ */

@@ -89,6 +89,13 @@ OBJS.kernel+=	${UNPAGED_OBJS}
 SRCS+= acpi.c
 CPPFLAGS+= -DUSE_ACPI
 
+# The local and I/O APICs (arch/i386's, ported); used only when booted with
+# no_apic=0 until SMP needs them.
+.if ${USE_APIC} != "no"
+SRCS+= apic.c apic_asm.S
+CPPFLAGS+= -DUSE_APIC
+.endif
+
 .if ${USE_DEBUGREG} != "no"
 SRCS+=  breakpoints.c
 .endif

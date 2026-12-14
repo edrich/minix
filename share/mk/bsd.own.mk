@@ -1274,7 +1274,7 @@ _MKVARS.yes+= \
 .endif
 .if (${MACHINE_ARCH} == "x86_64")
 _MKVARS.yes+= \
-	MKDEBUGREG MKINSTALLBOOT MKPCI
+	MKAPIC MKDEBUGREG MKINSTALLBOOT MKPCI
 .endif
 
 .for var in ${_MKVARS.yes}
@@ -1318,9 +1318,10 @@ _MKVARS.no+= \
 	MKWATCHDOG MKPAE MKACPI MKAPIC MKDEBUGREG MKINSTALLBOOT MKPCI
 .endif
 .if (${MACHINE_ARCH} == "x86_64")
-# amd64 port: PIC + PIT, single CPU for now.
+# amd64 port: the APIC is built (used when booted with no_apic=0); no
+# NMI watchdog, no ACPI driver.
 _MKVARS.no+= \
-	MKWATCHDOG MKACPI MKAPIC
+	MKWATCHDOG MKACPI
 .endif
 
 .for var in ${_MKVARS.no}

@@ -165,7 +165,11 @@ class QemuMinix:
         monsock = os.path.join(sockdir, "monitor")
 
         append = "rootdevname=c0d0p0 console=tty00"
+        if a.kargs:
+            append += " " + a.kargs
         extra = []
+        if a.smp > 1:
+            extra += ["-smp", str(a.smp)]
         if testdisk:
             # ramdisk rc defaults to treating a found virtio disk as the
             # root device; we boot from IDE and attach the virtio test disk
@@ -426,6 +430,61 @@ class QemuMinix:
         time.sleep(1.0)
         s.close()
 
+    def monitor_query(self, cmd):
+        """Run a QEMU monitor command, return its output."""
+        try:
+            s = self._connect(self.monsock, tries=10)
+        except OSError as e:
+            return f"(monitor: {e})\n"
+        s.settimeout(2.0)
+        buf = b""
+
+        def until_prompt():
+            nonlocal buf
+            buf = b""
+            while not buf.rstrip().endswith(b"(qemu)"):
+                try:
+                    d = s.recv(65536)
+                except OSError:
+                    break
+                if not d:
+                    break
+                buf += d
+        until_prompt()              # banner
+        s.sendall(cmd.encode() + b"\n")
+        until_prompt()
+        s.close()
+        out = buf.decode(errors="replace").replace("\r", "")
+        out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
+        return out.replace("(qemu)", "").strip() + "\n"
+
+    def hang_dump(self):
+        """IS debug dumps (function keys on the console keyboard) of a
+        guest that hangs, into the log: kernel process table, IRQ hooks,
+        VFS and PM tables, stack traces."""
+        for rnd in range(3):        # does the CPU state move?
+            for cmd in ("info registers", "info lapic", "info pic",
+                        "info irq"):
+                self.logf.write(f"\n[x86_qemu] ({rnd}) {cmd}:\n".encode())
+                self.logf.write(self.monitor_query(cmd).encode())
+            time.sleep(1)
+        self.logf.write(b"\n[x86_qemu] hang dump (IS function keys)\n")
+        for key in ("f1", "f6", "shift-f3", "shift-f1", "shift-f9"):
+            try:
+                s = self._connect(self.monsock, tries=10)
+                s.sendall(f"sendkey {key}\n".encode())
+                time.sleep(0.3)
+                s.close()
+            except OSError:
+                return
+            t0 = time.time()
+            while time.time() - t0 < 4:
+                try:
+                    if not self.pump(1.0):
+                        time.sleep(0.5)
+                except OSError:
+                    time.sleep(0.5)
+
     def poweroff(self, grace=25, report=True):
         """Shut the guest down; True if it powered off within `grace`
         seconds.  The shutdown output is logged.  A guest that does not
@@ -452,6 +511,8 @@ class QemuMinix:
             self.qemu.kill()
             self.qemu.wait()
             return False
+        if self.args.hang_dump:
+            self.hang_dump()
         msg = f"guest did not power off within {grace} s"
         try:
             text = "\n".join(self.vga_text())
@@ -654,6 +715,15 @@ def main():
                          "virtio-net-pci, rtl8139, pcnet, ne2k_pci, i82557b)")
     ap.add_argument("--persist", action="store_true",
                     help="write guest changes to the image (default: snapshot)")
+    ap.add_argument("--kargs", default="",
+                    help="extra kernel boot variables, e.g. 'no_apic=0' "
+                         "(with --diskboot: added to the menu entry the "
+                         "harness boots)")
+    ap.add_argument("--hang-dump", action="store_true",
+                    help="if the guest does not power off, log the IS "
+                         "debug dumps (process tables, stack traces)")
+    ap.add_argument("--smp", type=int, default=1,
+                    help="number of virtual CPUs (default 1)")
     args = ap.parse_args()
     if args.image is None:
         args.image = os.path.join(REPO, ARCHES[args.arch][1])
