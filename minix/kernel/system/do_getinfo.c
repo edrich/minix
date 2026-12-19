@@ -121,6 +121,7 @@ int do_getinfo(struct proc * caller, message * m_ptr)
         break;
     }
     case GET_PRIVTAB: {
+	{ void kdiag_dump(void); kdiag_dump(); }	/* KDIAG (temporary) */
         length = sizeof(struct priv) * (NR_SYS_PROCS);
         src_vir = (vir_bytes) priv;
         break;

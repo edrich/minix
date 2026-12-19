@@ -41,6 +41,97 @@
 
 #include <minix/syslib.h>
 
+/* KDIAG (temporary): IPC deliveries between VFS and the random driver. */
+#define KDIAG_N 512
+static struct kdiag_ent {
+	unsigned seq;
+	int cpu;
+	char where;
+	int src, dst, type, w[4];
+	unsigned mf, rts;	/* the random driver's flags then */
+} kdiag_ring[KDIAG_N];
+static unsigned kdiag_seq;
+
+static int kdiag_is_random(const struct proc *p)
+{
+	return p != NULL && p->p_name[0] == 'r' && p->p_name[1] == 'a' &&
+	    p->p_name[2] == 'n' && p->p_name[3] == 'd' && p->p_name[4] == 'o' &&
+	    p->p_name[5] == 'm' && p->p_name[6] == '\0';
+}
+
+static struct proc *kdiag_proc(endpoint_t e)
+{
+	int n;
+	if (e == NONE || e == ANY || !isokendpt(e, &n)) return NULL;
+	return proc_addr(n);
+}
+
+static void kdiag_log(char where, endpoint_t src_e, struct proc *dst,
+	const message *m)
+{
+	struct proc *src = kdiag_proc(src_e);
+	struct kdiag_ent *k;
+	const int *w = (const int *) m;
+
+	if (dst == NULL || src == NULL) return;
+	if (!((src->p_endpoint == VFS_PROC_NR && kdiag_is_random(dst)) ||
+	    (dst->p_endpoint == VFS_PROC_NR && kdiag_is_random(src))))
+		return;
+	k = &kdiag_ring[kdiag_seq % KDIAG_N];
+	k->seq = kdiag_seq++;
+	k->cpu = cpuid;
+	k->where = where;
+	k->src = src_e;
+	k->dst = dst->p_endpoint;
+	k->type = m->m_type;
+	k->w[0] = w[2]; k->w[1] = w[3]; k->w[2] = w[4]; k->w[3] = w[5];
+	if (kdiag_is_random(dst)) { k->mf = dst->p_misc_flags; k->rts = dst->p_rts_flags; }
+	else { k->mf = src->p_misc_flags; k->rts = src->p_rts_flags; }
+}
+
+/* An IPC call made by the random driver. */
+static void kdiag_call(struct proc *caller, int call_nr, endpoint_t sd, int phase)
+{
+	struct kdiag_ent *k;
+
+	if (!kdiag_is_random(caller)) return;
+	k = &kdiag_ring[kdiag_seq % KDIAG_N];
+	k->seq = kdiag_seq++;
+	k->cpu = cpuid;
+	k->where = phase ? 'e' : 'c';	/* call entered, call returned */
+	k->src = caller->p_endpoint;
+	k->dst = sd;
+	k->type = call_nr;
+	k->w[0] = k->w[1] = k->w[2] = k->w[3] = 0;
+	k->mf = caller->p_misc_flags;
+	k->rts = caller->p_rts_flags;
+}
+
+void kdiag_dump(void)
+{
+	unsigned i, start;
+	struct kdiag_ent *k;
+
+	{
+		struct proc *rp;
+		for (rp = BEG_PROC_ADDR; rp < END_PROC_ADDR; rp++)
+			if (kdiag_is_random(rp))
+				printf("KDIAG random ep %d rts 0x%x mf 0x%x getfrom %d "
+				    "cpu %d asyn_pending(vfs) %d\n", rp->p_endpoint,
+				    rp->p_rts_flags, rp->p_misc_flags, rp->p_getfrom_e,
+				    rp->p_cpu, get_sys_bit(priv(rp)->s_asyn_pending,
+				    priv(proc_addr(VFS_PROC_NR))->s_id));
+	}
+	start = kdiag_seq > 40 ? kdiag_seq - 40 : 0;
+	printf("KDIAG dump seq %u\n", kdiag_seq);
+	for (i = start; i < kdiag_seq; i++) {
+		k = &kdiag_ring[i % KDIAG_N];
+		printf("KDIAG %u c%d %c %d->%d t 0x%x w %d %d %d %d mf 0x%x rts 0x%x\n",
+		    k->seq, k->cpu, k->where, k->src, k->dst, k->type, k->w[0],
+		    k->w[1], k->w[2], k->w[3], k->mf, k->rts);
+	}
+}
+
 /* Scheduling and message passing functions */
 static void idle(void);
 /**
@@ -295,6 +386,8 @@ static void delivermsg(struct proc *rp)
                 }
         } else {
                 /* Indicate message has been delivered; address is 'used'. */
+                kdiag_log('U', rp->p_delivermsg.m_source, rp,
+                    &rp->p_delivermsg);	/* KDIAG */
                 rp->p_delivermsg.m_source = NONE;
                 rp->p_misc_flags &= ~(MF_DELIVERMSG|MF_MSGFAILED);
 
@@ -593,6 +686,7 @@ static int do_sync_ipc(struct proc * caller_ptr, /* who made the call */
 	return(ETRAPDENIED);		/* trap denied by mask or kernel */
   }
 
+  kdiag_call(caller_ptr, call_nr, src_dst_e, 0);	/* KDIAG */
   switch(call_nr) {
   case SENDREC:
 	/* A flag is set so that notifications cannot interrupt SENDREC. */
@@ -620,6 +714,7 @@ static int do_sync_ipc(struct proc * caller_ptr, /* who made the call */
 	result = EBADCALL;			/* illegal system call */
   }
 
+  kdiag_call(caller_ptr, call_nr, src_dst_e, 1);	/* KDIAG */
   /* Now, return the result of the system call to the caller. */
   return(result);
 }
@@ -935,6 +1030,8 @@ int mini_send(
 
 	dst_ptr->p_delivermsg.m_source = caller_ptr->p_endpoint;
 	dst_ptr->p_misc_flags |= MF_DELIVERMSG;
+	kdiag_log('S', caller_ptr->p_endpoint, dst_ptr,
+	    &dst_ptr->p_delivermsg);	/* KDIAG */
 
 	call = (caller_ptr->p_misc_flags & MF_REPLY_PEND ? SENDREC
 		: (flags & NON_BLOCKING ? SENDNB : SEND));
@@ -1093,6 +1190,8 @@ static int mini_receive(struct proc * caller_ptr,
 	    caller_ptr->p_delivermsg = sender->p_sendmsg;
 	    caller_ptr->p_delivermsg.m_source = sender->p_endpoint;
 	    caller_ptr->p_misc_flags |= MF_DELIVERMSG;
+	    kdiag_log('R', sender->p_endpoint, caller_ptr,
+		&caller_ptr->p_delivermsg);	/* KDIAG */
 	    RTS_UNSET(sender, RTS_SENDING);
 
 	    call = (sender->p_misc_flags & MF_REPLY_PEND ? SENDREC : SEND);
@@ -1309,15 +1408,23 @@ int try_deliver_senda(struct proc *caller_ptr,
 	    (vir_bytes)&table[i].msg, NULL) &&
 	    (!(flags&AMF_NOREPLY) || !(dst_ptr->p_misc_flags&MF_REPLY_PEND))) {
 		/* Destination is indeed waiting for this message. */
+		if (dst_ptr->p_misc_flags & MF_DELIVERMSG)	/* KDIAG */
+			printf("KDIAG senda overwrite %d -> %d type 0x%x\n",
+			    caller_ptr->p_endpoint, dst_ptr->p_endpoint,
+			    tabent.msg.m_type);
 		dst_ptr->p_delivermsg = tabent.msg;
 		dst_ptr->p_delivermsg.m_source = caller_ptr->p_endpoint;
 		dst_ptr->p_misc_flags |= MF_DELIVERMSG;
+		kdiag_log('A', caller_ptr->p_endpoint, dst_ptr,
+		    &tabent.msg);	/* KDIAG */
 		IPC_STATUS_ADD_CALL(dst_ptr, SENDA);
 		RTS_UNSET(dst_ptr, RTS_RECEIVING);
 #if DEBUG_IPC_HOOK
 		hook_ipc_msgrecv(&dst_ptr->p_delivermsg, caller_ptr, dst_ptr);
 #endif
 	} else if (r == OK) {
+		kdiag_log('a', caller_ptr->p_endpoint, dst_ptr,
+		    &tabent.msg);	/* KDIAG */
 		/* Inform receiver that something is pending */
 		set_sys_bit(priv(dst_ptr)->s_asyn_pending, 
 			    priv(caller_ptr)->s_id); 
@@ -1485,6 +1592,7 @@ static int try_one(endpoint_t receive_e, struct proc *src_ptr,
 	if (!CANRECEIVE(receive_e, src_e, dst_ptr,
 		table_v + i*sizeof(asynmsg_t) + offsetof(struct asynmsg,msg),
 		NULL)) {
+		kdiag_log('x', src_e, dst_ptr, &tabent.msg);	/* KDIAG */
 		continue;
 	}
 
@@ -1492,11 +1600,17 @@ static int try_one(endpoint_t receive_e, struct proc *src_ptr,
 	 * SENDREC and thus should not satisfy the receiving part of the
 	 * SENDREC. This message is to be delivered later.
 	 */
-	if ((flags & AMF_NOREPLY) && (dst_ptr->p_misc_flags & MF_REPLY_PEND)) 
+	if ((flags & AMF_NOREPLY) && (dst_ptr->p_misc_flags & MF_REPLY_PEND)) {
+		kdiag_log('n', src_e, dst_ptr, &tabent.msg);	/* KDIAG */
 		continue;
+	}
 
 	/* Destination is ready to receive the message; deliver it */
 	r = OK;
+	if (dst_ptr->p_misc_flags & MF_DELIVERMSG)	/* KDIAG */
+		printf("KDIAG try_one overwrite %d -> %d type 0x%x\n",
+		    src_e, dst_ptr->p_endpoint, tabent.msg.m_type);
+	kdiag_log('T', src_e, dst_ptr, &tabent.msg);	/* KDIAG */
 	dst_ptr->p_delivermsg = tabent.msg;
 	dst_ptr->p_delivermsg.m_source = src_ptr->p_endpoint;
 	dst_ptr->p_misc_flags |= MF_DELIVERMSG;

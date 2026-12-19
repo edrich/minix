@@ -1007,6 +1007,7 @@ int do_svrctl(void)
 			r = ESRCH;
 			if (!strcmp(search_key, "print_traces")) {
 				mthread_stacktraces();
+				worker_dump();	/* WDUMP (temporary) */
 				sysgetenv.val = 0;
 				sysgetenv.vallen = 0;
 				r = OK;
