@@ -126,8 +126,8 @@ _lwp_getprivate(void)
 
 /* NetBSD maps a per-thread page the kernel updates with the CPU the thread
  * runs on; libpthread spins on a mutex while its owner is on a CPU.  MINIX
- * has no such page and one CPU: every thread gets the same read-only answer
- * "not on a CPU", so libpthread never spins and parks at once. */
+ * has no such page, even on SMP: every thread gets the same read-only answer
+ * "not on a CPU".  libpthread therefore uses an interlocked mutex unlock. */
 int
 _lwp_ctl(int features, struct lwpctl **address)
 {

@@ -35,6 +35,7 @@
 #define RTLD_H
 
 #include <dlfcn.h>
+#include <lwp.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -292,6 +293,8 @@ typedef struct Struct_Obj_Entry {
 	size_t		init_arraysz;	/* # of entries in it */
 	Elf_Addr	*fini_array;	/* start of fini array */
 	size_t		fini_arraysz;	/* # of entries in it */
+	lwpid_t		finiwaiter;	/* LWP waiting for a zero-refcount DSO */
+	bool		relocated;	/* Relocations have completed */
 #ifdef __ARM_EABI__
 	void		*exidx_start;
 	size_t		exidx_sz;
@@ -311,8 +314,10 @@ extern struct r_debug _rtld_debug;
 extern Search_Path *_rtld_default_paths;
 extern Obj_Entry *_rtld_objlist;
 extern Obj_Entry **_rtld_objtail;
+extern u_int _rtld_objrelocpending;
 extern u_int _rtld_objcount;
 extern u_int _rtld_objloads;
+extern u_int _rtld_objgen;
 extern Obj_Entry *_rtld_objmain;
 extern Obj_Entry _rtld_objself;
 extern Search_Path *_rtld_paths;
@@ -386,9 +391,20 @@ void _rtld_digest_dynamic(const char *, Obj_Entry *);
 Obj_Entry *_rtld_digest_phdr(const Elf_Phdr *, int, caddr_t);
 
 /* load.c */
-Obj_Entry *_rtld_load_object(const char *, int);
-int _rtld_load_needed_objects(Obj_Entry *, int);
-int _rtld_preload(const char *);
+Obj_Entry *_rtld_load_object(const char *, int, sigset_t *);
+int _rtld_load_needed_objects(Obj_Entry *, int, sigset_t *);
+int _rtld_preload(const char *, sigset_t *);
+#ifdef RTLD_LOADER
+bool _rtld_wait_for_fini(Obj_Entry **, sigset_t *);
+#else
+static inline bool
+_rtld_wait_for_fini(Obj_Entry **objp, sigset_t *mask)
+{
+	assert((*objp)->refcount > 0);
+	(void)mask;
+	return false;
+}
+#endif
 
 #define	OBJ_ERR	(Obj_Entry *)(-1)
 /* path.c */
@@ -407,7 +423,7 @@ void _rtld_setup_pltgot(const Obj_Entry *);
 Elf_Addr _rtld_resolve_ifunc(const Obj_Entry *, const Elf_Sym *);
 
 /* search.c */
-Obj_Entry *_rtld_load_library(const char *, const Obj_Entry *, int);
+Obj_Entry *_rtld_load_library(const char *, const Obj_Entry *, int, sigset_t *);
 
 /* symbol.c */
 unsigned long _rtld_elf_hash(const char *);

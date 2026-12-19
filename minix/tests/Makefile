@@ -36,6 +36,9 @@ LDADD.test59=	-lmthread
 LDADD.test98=	-lpthread
 LDADD.test100=	-lpthread
 LDADD.test102=	-lpthread
+# Do not keep libm loaded at startup: test111f must exercise real DSO
+# unload/reload as well as dlopen/dlclose on an existing object.
+LDFLAGS.test111=	-Wl,--as-needed
 LDADD.test111=	-lpthread
 LDADD.test114=	-lpthread
 LDADD.test115=	-lpthread

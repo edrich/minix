@@ -88,6 +88,7 @@ Obj_Entry     **_rtld_objtail;	/* Link field of last object in list */
 Obj_Entry      *_rtld_objmain;	/* The main program shared object */
 Obj_Entry       _rtld_objself;	/* The dynamic linker shared object */
 u_int		_rtld_objcount;	/* Number of objects in _rtld_objlist */
+u_int		_rtld_objrelocpending = 1; /* Objects pending relocation */
 u_int		_rtld_objloads;	/* Number of objects loaded in _rtld_objlist */
 u_int		_rtld_objgen;	/* Generation count for _rtld_objlist */
 const char	_rtld_path[] = _PATH_RTLD;
@@ -184,7 +185,7 @@ _rtld_call_fini_functions(sigset_t *mask, int force)
 	dbg(("_rtld_call_fini_functions(%d)", force));
 
 restart:
-	cur_objgen = ++_rtld_objgen;
+	cur_objgen = _rtld_objgen;
 	SIMPLEQ_INIT(&finilist);
 	_rtld_initlist_tsort(&finilist, 1);
 
@@ -269,7 +270,7 @@ _rtld_call_init_functions(sigset_t *mask)
 	dbg(("_rtld_call_init_functions()"));
 
 restart:
-	cur_objgen = ++_rtld_objgen;
+	cur_objgen = _rtld_objgen;
 	SIMPLEQ_INIT(&initlist);
 	_rtld_initlist_tsort(&initlist, 0);
 
@@ -666,12 +667,12 @@ _rtld(Elf_Addr *sp, Elf_Addr relocbase)
 		 * but before any shared object dependencies.
 		 */
 		dbg(("preloading objects"));
-		if (_rtld_preload(ld_preload) == -1)
+		if (_rtld_preload(ld_preload, NULL) == -1)
 			_rtld_die();
 	}
 
 	dbg(("loading needed objects"));
-	if (_rtld_load_needed_objects(_rtld_objmain, _RTLD_MAIN) == -1)
+	if (_rtld_load_needed_objects(_rtld_objmain, _RTLD_MAIN, NULL) == -1)
 		_rtld_die();
 
 	dbg(("checking for required versions"));
@@ -787,6 +788,12 @@ _rtld_initlist_visit(Objlist* list, Obj_Entry *obj, int rev)
 
 	/* dbg(("_rtld_initlist_visit(%s)", obj->path)); */
 
+	/* Another thread may still be relocating this object.  Its init/fini
+	 * addresses and dependency DAG are not ready for this iteration.
+	 */
+	if (!obj->relocated)
+		return;
+
 	if (obj->init_done)
 		return;
 	obj->init_done = 1;
@@ -846,6 +853,45 @@ _rtld_init_dag1(Obj_Entry *root, Obj_Entry *obj)
 }
 
 /*
+ * Wait for an object whose destructors are running.  The caller holds the
+ * rtld exclusive lock and may use the object again only after restarting its
+ * lookup: it can be freed as soon as we drop the lock.
+ */
+bool
+_rtld_wait_for_fini(Obj_Entry **objp, sigset_t *mask)
+{
+	Obj_Entry *obj = *objp;
+	lwpid_t next;
+
+	if (obj->refcount > 0)
+		return false;
+
+	assert(mask != NULL);
+	next = obj->finiwaiter;
+	obj->finiwaiter = _lwp_self();
+
+	_rtld_exclusive_exit(mask);
+	*objp = NULL;
+	_lwp_park(CLOCK_REALTIME, 0, NULL, 0, &obj->refcount, NULL);
+	_rtld_exclusive_enter(mask);
+
+	if (next != 0)
+		_lwp_unpark(next, &obj->refcount);
+	return true;
+}
+
+/* Wake a dlopen() waiting for this object to be unloaded. */
+static void
+_rtld_fini_done(Obj_Entry *obj)
+{
+	assert(obj->refcount == 0);
+	if (obj->finiwaiter == 0)
+		return;
+	_lwp_unpark(obj->finiwaiter, &obj->refcount);
+	obj->finiwaiter = 0;
+}
+
+/*
  * Note, this is called only for objects loaded by dlopen().
  */
 static void
@@ -884,11 +930,13 @@ _rtld_unload_object(sigset_t *mask, Obj_Entry *root, bool do_fini_funcs)
 				_rtld_linkmap_delete(obj);
 				*linkp = obj->next;
 				_rtld_objcount--;
+				_rtld_fini_done(obj);
 				_rtld_obj_free(obj);
 			} else
 				linkp = &obj->next;
 		}
 		_rtld_objtail = linkp;
+		_rtld_objgen++;
 	}
 }
 
@@ -978,7 +1026,6 @@ __strong_alias(__dlopen,dlopen)
 void *
 dlopen(const char *name, int mode)
 {
-	Obj_Entry **old_obj_tail = _rtld_objtail;
 	Obj_Entry *obj = NULL;
 	int flags = _RTLD_DLOPEN;
 	bool nodelete;
@@ -1003,15 +1050,13 @@ dlopen(const char *name, int mode)
 		obj = _rtld_objmain;
 		obj->refcount++;
 	} else
-		obj = _rtld_load_library(name, _rtld_objmain, flags);
+		obj = _rtld_load_library(name, _rtld_objmain, flags, &mask);
 
 
 	if (obj != NULL) {
 		++obj->dl_refcount;
-		if (*old_obj_tail != NULL) {	/* We loaded something new. */
-			assert(*old_obj_tail == obj);
-
-			result = _rtld_load_needed_objects(obj, flags);
+		if (_rtld_objrelocpending != 0) {
+			result = _rtld_load_needed_objects(obj, flags, &mask);
 			if (result != -1) {
 				Objlist_Entry *entry;
 				_rtld_init_dag(obj);
@@ -1021,10 +1066,10 @@ dlopen(const char *name, int mode)
 						break;
 				}
 			}
-			if (result == -1 || _rtld_relocate_objects(obj,
+			if (result == -1 || _rtld_relocate_objects(_rtld_objlist,
 			    (now || obj->z_now)) == -1) {
-				_rtld_unload_object(&mask, obj, false);
 				obj->dl_refcount--;
+				_rtld_unload_object(&mask, obj, false);
 				obj = NULL;
 			} else {
 				_rtld_call_init_functions(&mask);

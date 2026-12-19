@@ -57,7 +57,21 @@ static struct selectentry {
   minix_timer_t timer;	/* if expiry > 0 */
 } selecttab[MAXSELECTS];
 
+/* The results of a finished select, kept apart from its entry: copying them
+ * to the caller may block a worker thread (VM resolves a copy-on-write page),
+ * and the entry is free and may be reused by then.
+ */
+struct select_copyout {
+  endpoint_t endpt;
+  int nfds, nreadyfds;
+  ixfer_fd_set_ptr vir_readfds, vir_writefds, vir_errorfds;
+  fd_set ready_readfds, ready_writefds, ready_errorfds;
+};
+
 static int copy_fdsets(struct selectentry *se, int nfds, int direction);
+static void select_snapshot(struct selectentry *se, struct select_copyout *sc);
+static int select_copyout_fdsets(const struct select_copyout *sc);
+static int select_has_entry(struct fproc *rfp);
 static void filp_status(struct filp *fp, int status);
 static int is_deferred(struct selectentry *se);
 static void restart_proc(struct selectentry *se);
@@ -78,7 +92,8 @@ static int select_request_pipe(struct filp *f, int *ops, int block,
 static void select_cancel_all(struct selectentry *e);
 static void select_cancel_filp(struct filp *f);
 static void select_return(struct selectentry *);
-static int select_defer_copyout(struct selectentry *se, struct fproc *rfp);
+static int select_defer_copyout(const struct select_copyout *sc,
+	struct fproc *rfp);
 static void do_select_copyout(void);
 static void select_restart_filps(void);
 static int tab2ops(int fd, struct selectentry *e);
@@ -134,6 +149,10 @@ int do_select(void)
   wipe_select(se);	/* Clear results of previous usage */
   se->requestor = fp;
   se->req_endpt = who_e;
+  /* Copying the arguments in may block (VM), and a half-built entry (block
+   * is still 0) must not look finished to restart_proc() meanwhile.
+   */
+  se->starting = TRUE;
   se->vir_readfds = job_m_in.m_lc_vfs_select.readfds;
   se->vir_writefds = job_m_in.m_lc_vfs_select.writefds;
   se->vir_errorfds = job_m_in.m_lc_vfs_select.errorfds;
@@ -309,16 +328,17 @@ int do_select(void)
 	 * away, and/or we were instructed not to block at all. Must return
 	 * immediately. Do not copy FD sets if an error occurred.
 	 */
-	if (se->error != OK)
-		r = se->error;
-	else
-		r = copy_fdsets(se, se->nfds, TO_PROC);
-	select_cancel_all(se);
-	se->requestor = NULL;
+	struct select_copyout sc;
+
+	r = se->error;
+	select_snapshot(se, &sc);
+	select_cancel_all(se);	/* the entry is free from here on */
+	if (r == OK)
+		r = select_copyout_fdsets(&sc);
 
 	if (r != OK)
 		return(r);
-	return(se->nreadyfds);
+	return(sc.nreadyfds);
   }
 
   /* Convert timeval to ticks and set the timer. If it fails, undo
@@ -794,16 +814,21 @@ static void select_return(struct selectentry *se)
  */
   int r;
   struct fproc *rfp;
+  struct select_copyout sc;
 
   assert(!is_deferred(se));	/* Not done yet, first wait for async reply */
 
+  /* Called from a worker (a pipe write, a close), the copy below may block
+   * on VM; the entry is free by then and may belong to another select, so
+   * use a copy of the results.
+   */
   rfp = se->requestor;
+  r = se->error;
+  select_snapshot(se, &sc);
   select_cancel_all(se);
 
-  if (se->error != OK)
-	r = se->error;
-  else
-	r = copy_fdsets(se, se->nfds, TO_PROC);
+  if (r == OK)
+	r = select_copyout_fdsets(&sc);
 
   /* Copying the results failed, and we cannot ask VM to fix the memory:
    * this is the main thread (a pipe or driver event completed the select).
@@ -811,47 +836,30 @@ static void select_return(struct selectentry *se)
    * in select(), another forks and makes its stack copy-on-write.  Let a
    * worker thread do the copy and the reply.
    */
-  if (r == EFAULT && self == NULL && select_defer_copyout(se, rfp) == OK)
+  if (r == EFAULT && self == NULL && select_defer_copyout(&sc, rfp) == OK)
 	return;
 
   if (r == OK)
-	r = se->nreadyfds;
+	r = sc.nreadyfds;
 
-  revive(se->req_endpt, r);
+  /* If the caller was interrupted while we waited, and selects again, the
+   * results are not for that select.
+   */
+  if (rfp != NULL && rfp->fp_endpoint == sc.endpt && select_has_entry(rfp))
+	return;
+
+  revive(sc.endpt, r);
 }
 
 /* Results of a select whose copy to the caller a worker thread finishes. */
-struct select_copyout {
-  endpoint_t endpt;
-  int nfds, nreadyfds;
-  ixfer_fd_set_ptr vir_readfds, vir_writefds, vir_errorfds;
-  fd_set ready_readfds, ready_writefds, ready_errorfds;
-};
 static struct select_copyout *select_copyouts[NR_PROCS];
 
 /*===========================================================================*
- *				select_defer_copyout			     *
+ *				select_snapshot				     *
  *===========================================================================*/
-static int select_defer_copyout(struct selectentry *se, struct fproc *rfp)
+static void select_snapshot(struct selectentry *se, struct select_copyout *sc)
 {
-/* Hand the copy-out of a finished select to a worker thread for the caller.
- * Like the reply to an accept, from now on the caller is no longer blocked on
- * select as far as signals are concerned: the worker sends the one reply.
- * This function MUST NOT block its calling thread.
- */
-  struct select_copyout *sc;
-  message m;
-  int slot;
-
-  if (rfp == NULL || rfp->fp_endpoint != se->req_endpt ||
-      rfp->fp_blocked_on != FP_BLOCKED_ON_SELECT ||
-      (rfp->fp_flags & FP_REVIVED) || rfp->fp_func != NULL)
-	return EINVAL;
-  slot = (int) (rfp - fproc);
-  if (select_copyouts[slot] != NULL)
-	return EINVAL;
-  if ((sc = malloc(sizeof(*sc))) == NULL)
-	return ENOMEM;
+/* Copy the results of the select 'se'. This function MUST NOT block. */
 
   sc->endpt = se->req_endpt;
   sc->nfds = se->nfds;
@@ -862,6 +870,78 @@ static int select_defer_copyout(struct selectentry *se, struct fproc *rfp)
   sc->ready_readfds = se->ready_readfds;
   sc->ready_writefds = se->ready_writefds;
   sc->ready_errorfds = se->ready_errorfds;
+}
+
+/*===========================================================================*
+ *				select_copyout_fdsets			     *
+ *===========================================================================*/
+static int select_copyout_fdsets(const struct select_copyout *sc)
+{
+/* Copy the result FD sets to the caller. On the main thread this fails with
+ * EFAULT where a worker thread would ask VM to make the memory writable
+ * first, and block meanwhile.
+ */
+  size_t len;
+  int r;
+
+  if (sc->nfds < 0 || sc->nfds > OPEN_MAX)
+	panic("select_copyout_fdsets: nfds wrong: %d", sc->nfds);
+
+  /* Only copy back as many bits as the user expects. */
+  len = (size_t) (howmany(sc->nfds, __NFDBITS) * sizeof(__fd_mask));
+  r = OK;
+  if (r == OK && sc->vir_readfds)
+	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_readfds,
+		sc->endpt, (vir_bytes) sc->vir_readfds, len);
+  if (r == OK && sc->vir_writefds)
+	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_writefds,
+		sc->endpt, (vir_bytes) sc->vir_writefds, len);
+  if (r == OK && sc->vir_errorfds)
+	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_errorfds,
+		sc->endpt, (vir_bytes) sc->vir_errorfds, len);
+  return r;
+}
+
+/*===========================================================================*
+ *				select_has_entry			     *
+ *===========================================================================*/
+static int select_has_entry(struct fproc *rfp)
+{
+/* Does 'rfp' have a select in progress? */
+  int s;
+
+  for (s = 0; s < MAXSELECTS; s++)
+	if (selecttab[s].requestor == rfp)
+		return TRUE;
+  return FALSE;
+}
+
+/*===========================================================================*
+ *				select_defer_copyout			     *
+ *===========================================================================*/
+static int select_defer_copyout(const struct select_copyout *src,
+	struct fproc *rfp)
+{
+/* Hand the copy-out of a finished select to a worker thread for the caller.
+ * Like the reply to an accept, from now on the caller is no longer blocked on
+ * select as far as signals are concerned: the worker sends the one reply.
+ * This function MUST NOT block its calling thread.
+ */
+  struct select_copyout *sc;
+  message m;
+  int slot;
+
+  if (rfp == NULL || rfp->fp_endpoint != src->endpt ||
+      rfp->fp_blocked_on != FP_BLOCKED_ON_SELECT ||
+      (rfp->fp_flags & FP_REVIVED) || rfp->fp_func != NULL)
+	return EINVAL;
+  slot = (int) (rfp - fproc);
+  if (select_copyouts[slot] != NULL)
+	return EINVAL;
+  if ((sc = malloc(sizeof(*sc))) == NULL)
+	return ENOMEM;
+
+  *sc = *src;
   select_copyouts[slot] = sc;
 
   rfp->fp_blocked_on = FP_BLOCKED_ON_NONE;
@@ -881,7 +961,6 @@ static void do_select_copyout(void)
  * blocking on VM is possible, and reply.
  */
   struct select_copyout *sc;
-  size_t len;
   int r, slot;
 
   slot = (int) (fp - fproc);
@@ -889,17 +968,7 @@ static void do_select_copyout(void)
 	return;
   select_copyouts[slot] = NULL;
 
-  len = (size_t) (howmany(sc->nfds, __NFDBITS) * sizeof(__fd_mask));
-  r = OK;
-  if (r == OK && sc->vir_readfds)
-	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_readfds,
-		sc->endpt, (vir_bytes) sc->vir_readfds, len);
-  if (r == OK && sc->vir_writefds)
-	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_writefds,
-		sc->endpt, (vir_bytes) sc->vir_writefds, len);
-  if (r == OK && sc->vir_errorfds)
-	r = sys_datacopy_wrapper(SELF, (vir_bytes) &sc->ready_errorfds,
-		sc->endpt, (vir_bytes) sc->vir_errorfds, len);
+  r = select_copyout_fdsets(sc);
   if (r == OK)
 	r = sc->nreadyfds;
 
@@ -985,6 +1054,41 @@ void select_timeout_check(int s)
 	se->block = 0;	/* timer triggered "too soon", treat as nonblocking */
 }
 
+
+/*===========================================================================*
+ *				select_filp_closed			     *
+ *===========================================================================*/
+void select_filp_closed(struct filp *f)
+{
+/* The last reference to a filp is about to be closed while selects still use
+ * it. Select holds no reference of its own: a process blocked in select
+ * cannot close its descriptors, but another thread sharing its descriptor
+ * table can (Phase 13). Take the filp out of those selects and report its
+ * operations as ready, as when its driver dies: the caller learns of the
+ * closed descriptor on its next call. This function MUST NOT block.
+ */
+  int s, fd, found;
+  struct selectentry *se;
+
+  assert(f->filp_count == 1);
+
+  for (s = 0; s < MAXSELECTS && f->filp_selectors > 0; s++) {
+	se = &selecttab[s];
+	if (se->requestor == NULL) continue;
+
+	found = FALSE;
+	for (fd = 0; fd < se->nfds; fd++) {
+		if (se->filps[fd] != f)
+			continue;
+		ops2tab(SEL_RD | SEL_WR, fd, se);
+		se->filps[fd] = NULL;
+		select_cancel_filp(f);
+		found = TRUE;
+	}
+	if (found)
+		restart_proc(se);	/* not while starting: is_deferred() */
+  }
+}
 
 /*===========================================================================*
  *				select_unsuspend_by_endpt  	     	     *

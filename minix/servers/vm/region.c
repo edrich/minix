@@ -945,8 +945,9 @@ int map_writept(struct vmproc *vmp)
 {
 	struct vir_region *vr;
 	struct phys_region *ph;
-	int r;
+	int r = OK;
 	region_iter v_iter;
+	pt_batch_begin(&vmp->vm_pt);
 	region_start_iter_least(&vmp->vm_regions_avl, &v_iter);
 
 	while((vr = region_get_iter(&v_iter))) {
@@ -956,13 +957,15 @@ int map_writept(struct vmproc *vmp)
 
 			if((r=map_ph_writept(vmp, vr, ph)) != OK) {
 				printf("VM: map_writept: failed\n");
-				return r;
+				goto out;
 			}
 		}
 		region_incr_iter(&v_iter);
 	}
 
-	return OK;
+out:
+	pt_batch_end(&vmp->vm_pt);
+	return r;
 }
 
 /*========================================================================*
@@ -1002,10 +1005,8 @@ int map_proc_copy_range(struct vmproc *dst, struct vmproc *src,
 
 	while((vr = region_get_iter(&v_iter))) {
 		struct vir_region *newvr;
-		if(!(newvr = map_copy_region(dst, vr))) {
-			map_free_proc(dst);
+		if(!(newvr = map_copy_region(dst, vr)))
 			return ENOMEM;
-		}
 		region_insert(&dst->vm_regions_avl, newvr);
 		assert(vr->length == newvr->length);
 
@@ -1030,8 +1031,8 @@ int map_proc_copy_range(struct vmproc *dst, struct vmproc *src,
 		region_incr_iter(&v_iter);
 	}
 
-	map_writept(src);
-	map_writept(dst);
+	if (map_writept(src) != OK || map_writept(dst) != OK)
+		return ENOMEM;
 
 	SANITYCHECK(SCL_FUNCTIONS);
 	return OK;
@@ -1118,7 +1119,14 @@ int map_unmap_region(struct vmproc *vmp, struct vir_region *r,
 
 	regionstart = r->vaddr + offset;
 
-	/* unreference its memory */
+	/* Invalidate every cached translation before the last reference
+	 * can release a frame for reuse. */
+	if(pt_writemap(vmp, &vmp->vm_pt, regionstart,
+	  MAP_NONE, len, 0, WMF_OVERWRITE) != OK) {
+	    printf("VM: map_unmap_region: pt_writemap failed\n");
+	    return ENOMEM;
+	}
+
 	map_subfree(r, offset, len);
 
 	/* if unmap was at start/end of this region, it actually shrinks */
@@ -1177,12 +1185,6 @@ int map_unmap_region(struct vmproc *vmp, struct vir_region *r,
 	}
 
 	SANITYCHECK(SCL_DETAIL);
-
-	if(pt_writemap(vmp, &vmp->vm_pt, regionstart,
-	  MAP_NONE, len, 0, WMF_OVERWRITE) != OK) {
-	    printf("VM: map_unmap_region: pt_writemap failed\n");
-	    return ENOMEM;
-	}
 
 	SANITYCHECK(SCL_FUNCTIONS);
 
@@ -1312,12 +1314,17 @@ int map_protect_range(struct vmproc *vmp, vir_bytes start, vir_bytes length,
 			vr->flags |= VR_MAYWRITE;
 		vr->flags &= ~(VR_WRITABLE | VR_NOACCESS);
 		vr->flags |= setflags;
+		pt_batch_begin(&vmp->vm_pt);
+		r = OK;
 		for(p = 0; p < vr->length; p += VM_PAGE_SIZE) {
 			if(!(ph = physblock_get(vr, p)))
 				continue;
 			if((r = map_ph_writept(vmp, vr, ph)) != OK)
-				return r;
+				break;
 		}
+		pt_batch_end(&vmp->vm_pt);
+		if (r != OK)
+			return r;
 	}
 
 	return OK;

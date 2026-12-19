@@ -158,7 +158,7 @@ int do_update(struct proc * caller, message * m_ptr)
   printf("do_update: endpoint %d rts flags %x asyn tab %08x asyn endpoint %d grant tab %08x grant endpoint %d\n", dst_rp->p_endpoint, dst_rp->p_rts_flags, priv(dst_rp)->s_asyntab, priv(dst_rp)->s_asynendpoint, priv(dst_rp)->s_grant_table, priv(dst_rp)->s_grant_endpoint);
 #endif
 
-#ifdef CONFIG_SMP
+#ifdef HAVE_SMP_PROC_MASKS
   bits_fill(src_rp->p_stale_tlb, CONFIG_MAX_CPUS);
   bits_fill(dst_rp->p_stale_tlb, CONFIG_MAX_CPUS);
 #endif
@@ -252,6 +252,8 @@ static void adjust_proc_slot(struct proc *rp, struct proc *from_rp)
   rp->p_scheduler = from_rp->p_scheduler;
 #ifdef CONFIG_SMP
   rp->p_cpu = from_rp->p_cpu;
+#endif
+#ifdef HAVE_SMP_PROC_MASKS
   memcpy(rp->p_cpu_mask, from_rp->p_cpu_mask,
 		  sizeof(bitchunk_t) * BITMAP_CHUNKS(CONFIG_MAX_CPUS));
 #endif

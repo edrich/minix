@@ -37,8 +37,6 @@ static int osfxsr_feature; /* FXSAVE/FXRSTOR instructions support (SSEx) */
 /* set OSXMMEXCPT[bit 10] if we provide #XM handler. */
 #define CR4_OSXMMEXCPT	(1L<<10)
 
-void * k_stacks;
-
 static void ser_debug(int c);
 static void ser_dump_vfs(void);
 
@@ -85,6 +83,12 @@ void save_fpu(struct proc *pr)
 #ifdef CONFIG_SMP
 	if (cpuid != pr->p_cpu) {
 		int stopped;
+
+		/* A blocked process with no remote FPU state needs no IPI. */
+		if (!proc_is_runnable(pr) &&
+		    get_cpu_var(pr->p_cpu, fpu_owner) != pr &&
+		    get_cpu_var(pr->p_cpu, proc_ptr) != pr)
+			return;
 
 		/* remember if the process was already stopped */
 		stopped = RTS_ISSET(pr, RTS_PROC_STOP);
@@ -306,17 +310,6 @@ void cpu_identify(void)
 
 void arch_init(void)
 {
-	k_stacks = (void*) &k_stacks_start;
-	assert(!((vir_bytes) k_stacks % K_STACK_SIZE));
-
-#ifndef CONFIG_SMP
-	/*
-	 * use stack 0 and cpu id 0 on a single processor machine, SMP
-	 * configuration does this in smp_init() for all cpus at once
-	 */
-	tss_init(0, get_k_stack_top(0));
-#endif
-
 #if !CONFIG_OXPCIE
 	ser_init();
 #endif
@@ -329,7 +322,7 @@ void arch_init(void)
 	if (config_no_apic) {
 		DEBUGBASIC(("APIC disabled, using legacy PIC\n"));
 	}
-	else if (!apic_single_cpu_init()) {
+	else if (!apic_bsp_init()) {
 		DEBUGBASIC(("APIC not present, using legacy PIC\n"));
 	}
 #endif

@@ -34,6 +34,9 @@
 #   --expect TEXT     literal text that must appear in guest output (repeatable)
 #   --timeout SEC     overall timeout        (default: 240)
 #   --mem MB          guest memory           (default: 256)
+#   --smp N           virtual CPUs (default 1)
+#   --check-parked-aps  check amd64 AP registers after the guest commands
+#   --check-smp       exercise user scheduling and interruptible idle on amd64
 #   --screendump PPM  take a VGA screendump after the gate, before poweroff
 #   --log FILE        serial log destination (default: x86_qemu.log)
 #   --persist         write guest changes to the image itself; by default
@@ -458,6 +461,86 @@ class QemuMinix:
         out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
         return out.replace("(qemu)", "").strip() + "\n"
 
+    def cpu_registers(self):
+        dump = self.monitor_query("info registers -a")
+        cpus = dict(re.findall(r"^CPU#(\d+)\s*\n(.*?)(?=^CPU#|\Z)", dump,
+                               re.MULTILINE | re.DOTALL))
+        return dump, [cpus.get(str(i), "") for i in range(self.args.smp)]
+
+    def check_smp(self, left):
+        """Sample idle, simultaneous user execution and return to idle."""
+        def halted(regs):
+            flags = re.search(r"RFL=([0-9a-fA-F]+)", regs)
+            return (flags and int(flags[1], 16) & 0x200 and
+                    "CPL=0" in regs and "HLT=1" in regs)
+
+        def sample(idle):
+            end = time.monotonic() + min(10, left())
+            while True:
+                dump, cpus = self.cpu_registers()
+                # With two or more APs, SCHED keeps user processes off
+                # the BSP (CPU 0), which then serves only the services.
+                user = cpus if len(cpus) < 3 else cpus[1:]
+                if idle:
+                    ok = all(map(halted, cpus))
+                else:
+                    # Independent workers must have distinct page tables.
+                    roots = {root for regs in user if "CPL=3" in regs and
+                             "HLT=0" in regs for root in
+                             re.findall(r"CR3=([0-9a-fA-F]+)", regs)}
+                    ok = len(roots) == len(user)
+                if ok or time.monotonic() >= end:
+                    self.logf.write(("\n[x86_qemu] info registers -a:\n" +
+                                     dump).encode())
+                    state = "idle" if idle else "running user code"
+                    n = len(cpus) if idle else len(user)
+                    print(f"x86_qemu: all {n} CPUs {state}: {ok}")
+                    return ok
+                self.pump(0.1)
+
+        if not sample(True):
+            return False
+        # Oversubscribe the guest to exercise timer preemption. Use the
+        # shell's own children so that cleanup only targets our workers.
+        self.send(f"pids=; i={3 * self.args.smp}; while [ $i -gt 0 ]; do "
+                  "while :; do :; done & pids=\"$pids $!\"; "
+                  "i=$((i-1)); done; echo H:WORKERS:$?; read reply; "
+                  "kill $pids; rc=$?; wait $pids; echo H:STOPPED:$rc\r")
+        try:
+            self.wait_re(r"H:WORKERS:\d", left(), "SMP worker startup")
+            ok = "H:WORKERS:0" in self.buf and sample(False)
+        finally:
+            self.send("\r")
+            self.wait_re(r"H:STOPPED:\d", left(), "SMP worker cleanup")
+        return ok and "H:STOPPED:0" in self.buf and sample(True)
+
+    def check_parked_aps(self):
+        """Check the amd64 AP startup state independently of serial output."""
+        dump, cpus = self.cpu_registers()
+        self.logf.write(("\n[x86_qemu] info registers -a:\n" + dump).encode())
+        fields = {"GDT": r"GDT=\s*(\w+)", "TSS": r"TR\s*=\w+ (\w+)",
+                  "GS": r"GS\s*=\w+ (\w+)", "stack": r"RSP=(\w+)"}
+        seen = {name: set() for name in fields}
+        for cpu, regs in enumerate(cpus):
+            # The BSP can be running user code when sampled. Its GDT
+            # and task register remain valid across privilege changes.
+            flags = re.search(r"RFL=([0-9a-fA-F]+)", regs)
+            if cpu and (not flags or int(flags[1], 16) & 0x200 or
+                        not all(f in regs for f in ("CS64", "CPL=0", "HLT=1"))):
+                print(f"x86_qemu: CPU {cpu} is not halted in 64-bit kernel mode")
+                return False
+            for name, pattern in fields.items():
+                if cpu == 0 and name in ("GS", "stack"):
+                    continue
+                match = re.search(pattern, regs)
+                if (not match or not match[1].startswith("ffffffff") or
+                        match[1] in seen[name]):
+                    print(f"x86_qemu: CPU {cpu} has missing or shared {name}")
+                    return False
+                seen[name].add(match[1])
+        print(f"x86_qemu: parked APs verified: {self.args.smp - 1}")
+        return True
+
     def hang_dump(self):
         """IS debug dumps (function keys on the console keyboard) of a
         guest that hangs, into the log: kernel process table, IRQ hooks,
@@ -644,7 +727,9 @@ class QemuMinix:
                 self.screendump(args.screendump)
 
             # Evaluate gate
-            ok = True
+            ok = not args.check_parked_aps or self.check_parked_aps()
+            if args.check_smp:
+                ok = self.check_smp(left)
             for m in re.finditer(r"HARNESS:CMD:RC:(\d+):", self.buf):
                 if m.group(1) != "0":
                     ok = False
@@ -724,7 +809,15 @@ def main():
                          "debug dumps (process tables, stack traces)")
     ap.add_argument("--smp", type=int, default=1,
                     help="number of virtual CPUs (default 1)")
+    checks = ap.add_mutually_exclusive_group()
+    checks.add_argument("--check-parked-aps", action="store_true",
+                        help="verify halted amd64 APs and per-CPU state in QEMU")
+    checks.add_argument("--check-smp", action="store_true",
+                        help="check amd64 idle, wakeup and parallel scheduling")
     args = ap.parse_args()
+    if (args.check_parked_aps or args.check_smp) and (
+            args.arch != "amd64" or args.smp < 2):
+        ap.error("AP checks require --arch amd64 and --smp >= 2")
     if args.image is None:
         args.image = os.path.join(REPO, ARCHES[args.arch][1])
     if args.bootdir is None:

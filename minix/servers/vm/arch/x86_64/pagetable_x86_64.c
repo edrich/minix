@@ -83,7 +83,47 @@ static struct {
 } kern_mappings[MAX_KERNMAPPINGS];
 int kernmappings = 0;
 
-static int pt_init_done;
+static int multiprocessor;
+
+/* VM processes one request at a time. Batch a synchronous walk (fork or
+ * mprotect) into one shootdown. Never defer across a yield or frame free. */
+static pt_t *batch;
+static int batch_dirty;
+
+static void pt_flush(pt_t *pt)
+{
+	if (!multiprocessor) {
+		if (pt == &vmprocess->vm_pt &&
+		    sys_vmctl(SELF, VMCTL_FLUSHTLB, 0) != OK)
+			panic("VM: cannot flush local TLB");
+		return;
+	}
+	if (sys_vmctl(SELF, VMCTL_AMD64_FLUSH_ROOT, pt->pt_dir_phys) != OK)
+		panic("VM: cannot invalidate page table");
+}
+
+static void pt_changed(pt_t *pt)
+{
+	if (pt == batch)
+		batch_dirty = 1;
+	else
+		pt_flush(pt);
+}
+
+void pt_batch_begin(pt_t *pt)
+{
+	assert(!batch);
+	batch = pt;
+	batch_dirty = 0;
+}
+
+void pt_batch_end(pt_t *pt)
+{
+	assert(batch == pt);
+	batch = NULL;
+	if (batch_dirty)
+		pt_flush(pt);
+}
 
 /* Flags of entries that point to a lower level table: always 'present,'
  * 'writable,' and 'user accessible,' relying on the PTE for protection.
@@ -386,6 +426,7 @@ int pt_map_in_range(struct vmproc *src_vmp, struct vmproc *dst_vmp,
 	vir_bytes viraddr;
 	pt_t *pt, *dst_pt;
 	u64_t *pte, *dst_pte;
+	int changed = 0, r = OK;
 
 	pt = &src_vmp->vm_pt;
 	dst_pt = &dst_vmp->vm_pt;
@@ -400,12 +441,18 @@ int pt_map_in_range(struct vmproc *src_vmp, struct vmproc *dst_vmp,
 		(pte = pt_nextpresent(pt, &viraddr, end)) != NULL;
 		viraddr += VM_PAGE_SIZE) {
 		/* Transfer the mapping. */
-		if(!(dst_pte = pt_pte(dst_pt, viraddr, 1)))
-			return ENOMEM;
+		if(!(dst_pte = pt_pte(dst_pt, viraddr, 1))) {
+			r = ENOMEM;
+			break;
+		}
+		if (*dst_pte & ARCH_VM_PTE_PRESENT)
+			changed = 1;
 		*dst_pte = *pte;
 	}
+	if (changed)
+		pt_changed(dst_pt);
 
-	return OK;
+	return r;
 }
 
 /*===========================================================================*
@@ -456,7 +503,7 @@ int pt_writemap(struct vmproc * vmp,
 {
 /* Write mapping into page table. Allocate a new page table if necessary. */
 	size_t p, pages;
-	int verify = 0;
+	int verify = 0, changed = 0;
 	int ret = OK;
 
 	if(writemapflags & WMF_VERIFY)
@@ -498,10 +545,6 @@ int pt_writemap(struct vmproc * vmp,
 			physaddr = *pte & ARCH_VM_ADDR_MASK;
 		}
 
-		if(writemapflags & WMF_FREE) {
-			free_mem(ABS2CLICK(physaddr), 1);
-		}
-
 		/* Entry we will write. */
 		entry = (physaddr & ARCH_VM_ADDR_MASK) | flags;
 
@@ -529,14 +572,29 @@ int pt_writemap(struct vmproc * vmp,
 				return EFAULT;
 			}
 		} else {
-			/* Write pagetable entry. */
-			*pte = entry;
+			u64_t old = *pte;
+
+			/* A new mapping cannot have a cached translation. Preserve
+			 * hardware A/D bits on unchanged mappings. */
+			if ((old & ~(I386_VM_ACC | I386_VM_DIRTY)) != entry) {
+				*pte = entry;
+				if (old & ARCH_VM_PTE_PRESENT) {
+					if (writemapflags & WMF_FREE) {
+						assert(!batch);
+						pt_flush(pt);
+						free_mem(ABS2CLICK(physaddr), 1);
+					} else
+						changed = 1;
+				}
+			}
 		}
 
 		physaddr += VM_PAGE_SIZE;
 		v += VM_PAGE_SIZE;
 	}
 
+	if (changed)
+		pt_changed(pt);
 	return ret;
 }
 
@@ -596,7 +654,9 @@ int pt_new(pt_t *pt)
 
 	assert(!(pt->pt_dir_phys % VM_PAGE_SIZE));
 
-	memset(pt->pt_dir, 0, VM_PAGE_SIZE);
+	/* A reused root may still be loaded on a CPU entering the kernel.
+	 * Keep the shared kernel half valid throughout. */
+	memset(pt->pt_dir, 0, KERN_PML4E * sizeof(*pt->pt_dir));
 
 	/* Where to start looking for free virtual address space? */
 	pt->pt_virtop = 0;
@@ -645,6 +705,7 @@ static u64_t pt_copytree(u64_t ent, int level)
 void pt_init(void)
 {
         pt_t *newpt;
+	struct machine machine;
 	u64_t *bootpt;
 	phys_bytes mypdbr; /* Page table root (cr3) value */
 	phys_bytes addr, len;
@@ -725,12 +786,13 @@ void pt_init(void)
 	assert(vmproc[VM_PROC_NR].vm_endpoint == VM_PROC_NR);
 	pt_bind(newpt, &vmproc[VM_PROC_NR]);
 
-	pt_init_done = 1;
+	if (sys_getmachine(&machine) != OK)
+		panic("VM: cannot get CPU count");
+	multiprocessor = machine.processors_count > 1;
 
-	/* Flush TLB just in case any of those mappings have been touched */
-	if((sys_vmctl(SELF, VMCTL_FLUSHTLB, 0)) != OK) {
-		panic("VMCTL_FLUSHTLB failed");
-	}
+	/* The first root flush also tells the kernel it can expose APs
+	 * to SCHED. Older VM binaries only issue a local flush. */
+	pt_flush(newpt);
 
         /* All OK. */
         return;
@@ -794,20 +856,26 @@ void pt_free(pt_t *pt)
 /* Free memory associated with this pagetable: the tables of the user half
  * that are its own. The top level table itself stays, for reuse.
  */
-	int i;
+	u64_t detached[X86_64_VM_USER_PML4_ENTRIES];
+	int i, count = 0;
 
 	if(!pt->pt_dir)
 		return;
 
+	/* Disconnect all private subtrees before recycling any page-table
+	 * pages. A CPU can cache intermediate entries as well as leaf PTEs. */
 	for(i = 0; i < X86_64_VM_USER_PML4_ENTRIES; i++) {
 		if(!(pt->pt_dir[i] & ARCH_VM_PDE_PRESENT))
 			continue;
-		/* shared with everybody else */
 		if(i == X86_64_VM_DMAP_PML4E || i == X86_64_VM_KERNMAP_PML4E)
 			continue;
-		pt_freetree(pt->pt_dir[i], LEVEL_PML4);
+		detached[count++] = pt->pt_dir[i];
 		pt->pt_dir[i] = 0;
 	}
+	if (count)
+		pt_flush(pt);
+	for (i = 0; i < count; i++)
+		pt_freetree(detached[i], LEVEL_PML4);
 
 	pt_clearmapcache();
 

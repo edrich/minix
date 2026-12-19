@@ -483,7 +483,10 @@ eintr_reader(void *arg)
 
 	flag[i] = 1;
 	if (read(fds[0], &c, 1) != -1 || errno != EINTR) err2[i] = 1;
-	res[i] = 1;
+	__atomic_store_n(&res[i], 1, __ATOMIC_RELEASE);
+	/* The sender may already be retrying on another CPU. */
+	while (__atomic_load_n(&flag[i], __ATOMIC_ACQUIRE) != 2)
+		;
 	_lwp_exit();
 }
 
@@ -508,13 +511,16 @@ test110e(void)
 	if (sigaction(SIGUSR1, &sa, NULL) != 0) e(3);
 	if (pipe((int *)fds) != 0) e(4);
 	flag[13] = res[13] = err2[13] = 0;
-	if ((lid = spawn(eintr_reader, 13)) == -1) e(5);
+	if ((lid = spawn_ex(eintr_reader, 13, 0)) == -1) e(5);
 	if (!wait_for(&flag[13])) e(6);
 	for (i = 0; i < 100 && !res[13]; i++) {
 		spin(1000000);
+		if (__atomic_load_n(&res[13], __ATOMIC_ACQUIRE)) break;
 		if (_lwp_kill(lid, SIGUSR1) != 0) e(7);
 	}
+	__atomic_store_n(&flag[13], 2, __ATOMIC_RELEASE);
 	if (!wait_for(&res[13]) || err2[13]) e(8);
+	else if (_lwp_wait(lid, NULL) != 0) e(9);
 	close(fds[0]);
 	close(fds[1]);
 	sa.sa_handler = SIG_DFL;

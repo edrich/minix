@@ -27,7 +27,8 @@ application gates pass.
   as ELF32 for Multiboot loaders; a 32-bit stub enters long mode.  All
   physical memory is direct-mapped in the kernel half, which replaces the
   i386 temporary mapping windows.  Traps use software interrupts only; PIC
-  and PIT, single CPU.  Contexts that would return to a noncanonical address
+  and PIT by default, with opt-in APIC and multiprocessor scheduling.
+  Contexts that would return to a noncanonical address
   become SIGSEGV; `sigreturn` validates the context before using it.
 * Boot: the 32-bit boot code (`sys/arch/i386/stand`: mbr, bootxx,
   boot_monitor) is built for amd64 too and loads the ELF32 kernel container
@@ -112,6 +113,117 @@ docker/dev.sh ./releasetools/x86_qemu.py --arch amd64 --net --nic rtl8139 \
 docker/dev.sh python3 releasetools/x86_boot_smoke.py --obj ../obj.docker.amd64 \
     --log .harness/amd64-smoke.log
 ```
+
+### Secondary CPU startup
+
+The default kernel uses the 8259 PIC and PIT. With `no_apic=0` it uses the
+local and I/O APICs. A kernel built with `CONFIG_SMP=yes` and a CPU limit
+above one also starts enabled xAPIC processors listed in the ACPI MADT.
+Add `no_smp=1` to use the APIC on the boot CPU alone.
+
+The boot CPU sends INIT and startup IPIs one processor at a time. A
+trampoline below 1 MB switches each application processor (AP) to long
+mode using a separate page table. Each AP loads a private GDT, TSS,
+kernel stack, double-fault stack and GS base. By default the APs then halt
+with interrupts disabled. In this mode only the boot CPU is available for
+scheduling and the single-CPU userland and boot modules work unchanged.
+
+Build a separate kernel against an existing amd64 release and check its
+APs in QEMU. Start with an empty object directory when changing CPU
+limits or switching between SMP and single-CPU builds.
+
+```sh
+T=$(realpath ../obj.docker.amd64/tooldir.*/bin)
+D="$PWD/.harness/amd64-smp"
+mkdir -p "$D/kernel" "$D/boot"
+docker/dev.sh "$T/nbmake-amd64" -C minix/kernel -j12 \
+    MAKEOBJDIR="$D/kernel" CONFIG_SMP=yes CONFIG_MAX_CPUS=8 dependall
+cp "$D/kernel/kernel" ../obj.docker.amd64/destdir.amd64/boot/minix/.temp/mod* "$D/boot/"
+for n in 2 4; do
+    docker/dev.sh ./releasetools/x86_qemu.py --arch amd64 --raw \
+        --bootdir "$D/boot" --kargs no_apic=0 --smp "$n" --check-parked-aps \
+        --cmd 'uname -mp' --expect amd64 --cmd 'cat /proc/cpuinfo' \
+        --log "$D/boot-$n.log" || exit 1
+done
+```
+
+The harness checks the QEMU register dump after login and the guest
+commands. Each AP must be halted in 64-bit kernel mode with interrupts
+off and have its own stack, GS base, GDT and TSS.
+
+### Experimental multiprocess scheduling
+
+Use `no_apic=0 smp_sched=1` with the matching kernel and services below
+to run processes and threads across CPUs. Once VM installs its page
+table, the APs start local timers and join the scheduler. Kernel work is
+serialized by the big kernel lock. The boot CPU keeps time and runs
+init and system services. SCHED assigns each new ordinary process to the
+CPU with the fewest assigned processes. With three or more CPUs it leaves
+the boot CPU to the services: a user process there runs only when PM, VFS
+and the drivers are idle, and a busy client on an AP can keep them busy
+indefinitely. With two CPUs it uses both. SCHED keeps the assignment across
+time slices and priority changes. Idle APs keep their local timers periodic
+and halt with interrupts enabled. A scheduling IPI wakes them when work arrives.
+
+Every cross-CPU wakeup costs an IPI, and under a hypervisor each xAPIC
+register access is a VM exit. The kernel therefore sends an IPI with just
+the two ICR writes. On QEMU/KVM a pipe round trip between processes on two
+APs takes about 90 us and a signal round trip about 165 us, against about
+17 us and 12 us when both run on one CPU. Signal-heavy workloads such as
+test79 are therefore several times slower than on one CPU.
+
+Threads can share a page table across CPUs. When VM changes access
+rights or replaces a present mapping, it asks the kernel to invalidate
+translations for that page table. The kernel tracks the physical root
+loaded in CR3 on each CPU and waits for each affected CPU to reload CR3
+before returning. VM completes invalidation before it returns from
+`mprotect` or releases unmapped frames for reuse.
+
+Boot the kernel and VM together. Until VM confirms support by flushing
+its own root, the kernel reports one CPU to SCHED and rejects explicit
+requests to schedule work on secondary CPUs. An older VM therefore
+keeps user processes on the boot CPU. Use a disposable guest for testing
+and keep the default single-CPU boot for normal use.
+
+Run from the source root after building an amd64 release and disk image.
+The helper refreshes the release sysroot's MINIX headers and builds a
+separate kernel and services under `.harness/amd64-smp8`. It embeds the
+new procfs in the memory driver and builds the TLB regression, test110 and
+test111 as guest programs. The payload also carries the matching libpthread
+and rtld. The installed boot modules and disk image stay intact.
+
+```sh
+docker/dev.sh sh releasetools/amd64_smp_build.sh
+D="$PWD/.harness/amd64-smp8"
+for n in 2 4; do
+    docker/dev.sh ./releasetools/x86_qemu.py --arch amd64 --payload "$D/payload" \
+        --bootdir "$D/boot" --kargs 'no_apic=0 smp_sched=1' --smp "$n" \
+        --cmd /mnt/tlb --expect 'SMP TLB passed on APIC' \
+        --cmd 'cp /mnt/ld.elf_so /usr/libexec/ld.elf_so.new && mv -f /usr/libexec/ld.elf_so.new /usr/libexec/ld.elf_so' \
+        --cmd 'cd /tmp && LD_LIBRARY_PATH=/mnt /mnt/test111' \
+        --expect 'Test 111 ok' \
+        --cmd 'sysctl hw.ncpu hw.ncpuonline kern.cp_time' \
+        --expect "hw.ncpu = $n" --expect "hw.ncpuonline = $n" \
+        --cmd 'cat /proc/cpuinfo' --cmd 'ps -axo pid,cpuid,comm' \
+        --check-smp --timeout 160 --log "$D/schedule-$n.log" || exit 1
+done
+```
+
+The TLB test primes a writable mapping on an AP. A thread on another
+CPU asks VM, on the boot CPU, to change the mapping. The test checks the fault address and page
+contents for read-only and inaccessible mappings, then checks fixed
+remapping and fork copy-on-write isolation. Before test111, the command
+atomically renames the rebuilt rtld into the disposable root snapshot;
+`LD_LIBRARY_PATH=/mnt` selects the rebuilt libpthread. The base image is
+not modified.
+
+The harness samples QEMU registers before, during and after a group of
+CPU-bound shell jobs. All CPUs must start in interruptible idle, run
+user code with distinct page tables in the same sample (with three or
+more CPUs, all APs; the boot CPU then runs only services), and return to
+interruptible idle. The guest then powers off. To check the parked APs
+with these modules, use the secondary CPU startup command above with
+`D="$PWD/.harness/amd64-smp8"`.
 
 ### Modern out-of-tree toolchain
 
@@ -220,9 +332,12 @@ has not been exercised on amd64 yet:
 
 ## Remaining work
 
-* No `syscall`/`sysret` fast path, APIC, SMP, NX.  ACPI: only the
-  kernel's table reader (`arch/x86_64/acpi.c`, through the direct map), for
-  power-off; `MKACPI` stays `no` (no userland ACPI driver or APIC routing).
+* SMP still needs sustained IPI stress testing and full desktop and
+  runtime tests before it can become the default. The pthread regression
+  includes genuine DSO unload/reload. The kernel reads ACPI tables for
+  power-off, processor discovery and interrupt routing. The userland ACPI driver
+  remains disabled (`MKACPI=no`).
+* No `syscall`/`sysret` fast path or NX.
 * Memory above 4GB: drivers that DMA from static buffers obtained with
   `sys_umap` rather than `alloc_contig` (dec21140A, fxp, audio) are not
   built for amd64 and would need care; ATAPI transfers to buffers above

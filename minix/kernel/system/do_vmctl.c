@@ -30,6 +30,13 @@ int do_vmctl(struct proc * caller, message * m_ptr)
   p = proc_addr(proc_nr);
 
   switch(m_ptr->SVMCTL_PARAM) {
+#ifdef __x86_64__
+	case VMCTL_AMD64_FLUSH_ROOT:
+		/* Only VM can confirm support for remote invalidation. */
+		if (caller->p_nr != VM_PROC_NR || p != caller)
+			return EPERM;
+		return arch_do_vmctl(m_ptr, p);
+#endif
 	case VMCTL_CLEAR_PAGEFAULT:
 		assert(RTS_ISSET(p,RTS_PAGEFAULT));
 		RTS_UNSET(p, RTS_PAGEFAULT);
@@ -149,6 +156,8 @@ int do_vmctl(struct proc * caller, message * m_ptr)
 			try_deliver_senda(p, (asynmsg_t *) privp->s_asyntab,
 							privp->s_asynsize);
 		}
+#endif
+#ifdef HAVE_SMP_PROC_MASKS
 		/*
 		 * We don't know whether kernel has the changed mapping
 		 * installed to access userspace memory. And if so, on what CPU.

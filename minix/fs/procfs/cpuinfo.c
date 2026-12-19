@@ -8,10 +8,6 @@
 #include "../../kernel/arch/x86_64/include/archconst.h"
 #endif
 
-#ifndef CONFIG_MAX_CPUS
-#define CONFIG_MAX_CPUS	1
-#endif
-
 #if defined(__i386__) || defined(__x86_64__)
 static const char * x86_flag[] = {
 	"fpu",
@@ -137,7 +133,7 @@ print_cpu(struct cpu_info * cpu_info, unsigned id)
 void
 root_cpuinfo(void)
 {
-	struct cpu_info cpu_info[CONFIG_MAX_CPUS];
+	struct cpu_info *cpu_info;
 	struct machine machine;
 	unsigned int c;
 
@@ -145,11 +141,17 @@ root_cpuinfo(void)
 		printf("PROCFS: cannot get machine\n");
 		return;
 	}
-	if (sys_getcpuinfo(&cpu_info)) {
+	cpu_info = calloc(machine.processors_count, sizeof(*cpu_info));
+	if (cpu_info == NULL)
+		return;
+	if (sys_getinfo(GET_CPUINFO, cpu_info,
+	    machine.processors_count * sizeof(*cpu_info), 0, 0)) {
+		free(cpu_info);
 		printf("PROCFS: cannot get CPU info\n");
 		return;
 	}
 
 	for (c = 0; c < machine.processors_count; c++)
 		print_cpu(&cpu_info[c], c);
+	free(cpu_info);
 }

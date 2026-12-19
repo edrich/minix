@@ -55,12 +55,28 @@ int do_getinfo(struct proc * caller, message * m_ptr)
   int wipe_rnd_bin = -1;
   struct proc *p;
   struct rusage r_usage;
+  uint64_t ticks[MINIX_CPUSTATES];
+#if defined(CONFIG_SMP) && defined(__x86_64__)
+  struct machine legacy_machine;
+#endif
 
   /* Set source address and length based on request type. */
   switch (m_ptr->m_lsys_krn_sys_getinfo.request) {
     case GET_MACHINE: {
         length = sizeof(struct machine);
         src_vir = (vir_bytes) &machine;
+#if defined(CONFIG_SMP) && defined(__x86_64__)
+        /* Old amd64 callers pass zero lengths for both GET_MACHINE and
+         * GET_CPUINFO. Their arrays have room for the BSP only.
+         * Keep SCHED on the BSP until VM has demonstrated support
+         * for invalidating translations on remote CPUs. */
+        if (!m_ptr->m_lsys_krn_sys_getinfo.val_len ||
+            (!vm_smp_ready && caller->p_nr != VM_PROC_NR)) {
+                legacy_machine = machine;
+                legacy_machine.processors_count = 1;
+                src_vir = (vir_bytes)&legacy_machine;
+        }
+#endif
         break;
     }
     case GET_KINFO: {
@@ -74,7 +90,12 @@ int do_getinfo(struct proc * caller, message * m_ptr)
         break;
     }
     case GET_CPUINFO: {
-        length = sizeof(cpu_info);
+        /* Report only CPUs available to userland. */
+        length = machine.processors_count * sizeof(cpu_info[0]);
+#ifdef __x86_64__
+        if (!m_ptr->m_lsys_krn_sys_getinfo.val_len)
+                length = sizeof(cpu_info[0]);
+#endif
         src_vir = (vir_bytes) &cpu_info;
         break;
     }
@@ -190,10 +211,9 @@ int do_getinfo(struct proc * caller, message * m_ptr)
         break;
     }
     case GET_CPUTICKS: {
-	uint64_t ticks[MINIX_CPUSTATES];
 	unsigned int cpu;
 	cpu = (unsigned int)m_ptr->m_lsys_krn_sys_getinfo.val_len2_e;
-	if (cpu >= CONFIG_MAX_CPUS)
+	if (cpu >= machine.processors_count)
 		return EINVAL;
 	get_cpu_ticks(cpu, ticks);
 	length = sizeof(ticks);

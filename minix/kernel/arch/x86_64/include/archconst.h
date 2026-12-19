@@ -14,23 +14,22 @@
 /* GDT layout.  The order of the user segments (32-bit code, data, 64-bit
  * code) is the one SYSRET requires, so that a SYSCALL/SYSRET fast path can
  * be added later without changing selectors.  A TSS descriptor is 16 bytes
- * in long mode and therefore takes up two GDT slots per CPU.
+ * in long mode and therefore takes up two slots in each CPU's GDT.
  */
 #define KERN_CS_INDEX        1
 #define KERN_DS_INDEX        2
 #define USER_CS32_INDEX      3	/* unused: no 32-bit user code */
 #define USER_DS_INDEX        4
 #define USER_CS_INDEX        5
-#define TSS_INDEX_FIRST      6
-#define TSS_INDEX(cpu)       (TSS_INDEX_FIRST + 2 * (cpu)) /* per cpu kernel tss */
-#define GDT_SIZE             (TSS_INDEX(CONFIG_MAX_CPUS))
+#define TSS_INDEX            6
+#define GDT_SIZE             (TSS_INDEX + 2)
 
 #define SEG_SELECTOR(i)          ((i)*8)
 #define KERN_CS_SELECTOR SEG_SELECTOR(KERN_CS_INDEX)
 #define KERN_DS_SELECTOR SEG_SELECTOR(KERN_DS_INDEX)
 #define USER_CS_SELECTOR (SEG_SELECTOR(USER_CS_INDEX) | USER_PRIVILEGE)
 #define USER_DS_SELECTOR (SEG_SELECTOR(USER_DS_INDEX) | USER_PRIVILEGE)
-#define TSS_SELECTOR(cpu)	SEG_SELECTOR(TSS_INDEX(cpu))
+#define TSS_SELECTOR		SEG_SELECTOR(TSS_INDEX)
 
 /* Interrupt stack table entries (1-7) used by the kernel. */
 #define IST_DOUBLE_FAULT	1
@@ -150,10 +149,7 @@
 #define BIOS_POWEROFF_ENTRY 0x1000
 
 
-/* 
- * defines how many bytes are reserved at the top of the kernel stack for global
- * information like currently scheduled process or current cpu id
- */
+/* Current process pointer and padding to keep RSP0 16-byte aligned. */
 #define X86_STACK_TOP_RESERVED	(2 * sizeof(reg_t))
 
 #define PG_ALLOCATEME ((phys_bytes)-1)
@@ -208,6 +204,8 @@
 
 /* AMD_MSR_EFER and its bits are in <machine/vm.h> */
 #define AMD_MSR_STAR		0xC0000081	/* SYSCALL params msr */
+#define AMD_MSR_GSBASE		0xC0000101
+#define AMD_MSR_KERNELGSBASE	0xC0000102
 #define AMD_MSR_FSBASE		0xC0000100	/* %fs base (user TLS) */
 /* User addresses are below this (47-bit canonical lower half). */
 #define X86_64_USER_TOP		0x0000800000000000UL

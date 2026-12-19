@@ -24,6 +24,9 @@ static void setcr3(struct proc *p, reg_t cr3, u64_t *v)
 	p->p_seg.p_cr3_v = v; 
 	if(p == get_cpulocal_var(ptproc)) {
 		write_cr3(p->p_seg.p_cr3);
+#ifdef CONFIG_SMP
+		get_cpulocal_var(active_cr3) = cr3;
+#endif
 	}
 	if(p->p_nr == VM_PROC_NR) {
 		if (arch_enable_paging(p) != OK)
@@ -48,6 +51,21 @@ int arch_do_vmctl(
 	case VMCTL_SETADDRSPACE:
 		setcr3(p, m_ptr->SVMCTL_PTROOT, (u64_t *) m_ptr->SVMCTL_PTROOT_V);
 		return OK;
+	case VMCTL_AMD64_FLUSH_ROOT:
+	{
+		phys_bytes root = m_ptr->SVMCTL_VALUE;
+
+		if (!root || (root & (I386_PAGE_SIZE - 1)))
+			return EINVAL;
+		if (root == read_cr3())
+			reload_cr3();
+#ifdef CONFIG_SMP
+		smp_flush_tlb(root);
+		if (root == p->p_seg.p_cr3 && root == read_cr3())
+			vm_smp_ready = 1;
+#endif
+		return OK;
+	}
 	case VMCTL_FLUSHTLB:
 	{
 		reload_cr3();

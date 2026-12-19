@@ -96,6 +96,13 @@ SRCS+= apic.c apic_asm.S
 CPPFLAGS+= -DUSE_APIC
 .endif
 
+.ifdef CONFIG_SMP
+.if ${USE_APIC} == "no"
+.error "amd64 SMP requires MKAPIC=yes"
+.endif
+SRCS+= arch_smp.c trampoline.S
+.endif
+
 .if ${USE_DEBUGREG} != "no"
 SRCS+=  breakpoints.c
 .endif

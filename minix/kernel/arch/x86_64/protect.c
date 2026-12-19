@@ -22,13 +22,9 @@
 char *video_mem = (char *) (KERNEL_DMAP_BASE + MULTIBOOT_VIDEO_BUFFER);
 
 /* Storage for gdt, idt and tss. */
-struct segdesc_s gdt[GDT_SIZE] __aligned(DESC_SIZE);
+static struct segdesc_s gdt[CONFIG_MAX_CPUS][GDT_SIZE] __aligned(DESC_SIZE);
 struct gatedesc_s idt[IDT_SIZE] __aligned(DESC_SIZE);
 struct tss_s tss[CONFIG_MAX_CPUS];
-
-reg_t k_percpu_stacks[CONFIG_MAX_CPUS];
-
-int prot_init_done = 0;
 
 phys_bytes vir2phys(void *vir)
 {
@@ -55,13 +51,13 @@ void enable_iop(struct proc *pp)
 /*===========================================================================*
  *				init_seg				     *
  *===========================================================================*/
-static void init_seg(int index, int privilege, int executable)
+static void init_seg(unsigned cpu, int index, int privilege, int executable)
 {
 /* Build descriptor for a code or data segment. In long mode the base and
  * limit of such segments are ignored; what matters is the type, the
  * privilege level and, for code, the L (64-bit) flag.
  */
-  struct segdesc_s *segdp = &gdt[index];
+  struct segdesc_s *segdp = &gdt[cpu][index];
 
   memset(segdp, 0, sizeof(*segdp));
   segdp->limit_low = 0xFFFF;
@@ -123,17 +119,17 @@ static struct gate_table_s gate_table_exceptions[] = {
 	{ NULL, 0, 0}
 };
 
-int tss_init(unsigned cpu, void * kernel_stack)
+static void tss_init(unsigned cpu)
 {
-	extern char k_df_stktop;
+	extern char k_df_stacks[];
 	struct tss_s * t = &tss[cpu];
-	int index = TSS_INDEX(cpu);
+	int index = TSS_INDEX;
 	struct sysdesc_s *tssgdt;
 	vir_bytes base = (vir_bytes) t;
 	vir_bytes limit = sizeof(struct tss_s) - 1;
 
 	/* A TSS descriptor is twice the size of a segment descriptor. */
-	tssgdt = (struct sysdesc_s *) &gdt[index];
+	tssgdt = (struct sysdesc_s *) &gdt[cpu][index];
 	memset(tssgdt, 0, sizeof(*tssgdt));
 	tssgdt->low.limit_low = limit;
 	tssgdt->low.base_low = base;
@@ -147,23 +143,10 @@ int tss_init(unsigned cpu, void * kernel_stack)
 	memset(t, 0, sizeof(*t));
 	t->iobase = sizeof(struct tss_s);	/* empty i/o permissions map */
 
-	/* 
-	 * make space for process pointer and cpu id and point to the first
-	 * usable word
-	 */
-	k_percpu_stacks[cpu] = t->sp0 = ((reg_t) kernel_stack) - X86_STACK_TOP_RESERVED;
-	/* 
-	 * set the cpu id at the top of the stack so we know on which cpu is
-	 * this stack in use when we trap to kernel
-	 */
-	*((reg_t *)(t->sp0 + 1 * sizeof(reg_t))) = cpu;
-
-	/* A double fault gets a stack of its own, as the one in use may
-	 * well be what is broken.
-	 */
-	t->ist[IST_DOUBLE_FAULT - 1] = (reg_t) &k_df_stktop;
-
-	return SEG_SELECTOR(index);
+	/* Keep the trap frame aligned and reserve the current proc slot. */
+	t->sp0 = (reg_t)get_k_stack_top(cpu) - X86_STACK_TOP_RESERVED;
+	t->ist[IST_DOUBLE_FAULT - 1] =
+	    (reg_t)(k_df_stacks + (cpu + 1) * K_STACK_SIZE);
 }
 
 void int_gate(struct gatedesc_s *tab,
@@ -209,7 +192,7 @@ void idt_init(void)
 	idt_copy_vectors(gate_table_exceptions);
 }
 
-struct desctableptr_s gdt_desc, idt_desc;
+static struct desctableptr_s idt_desc;
 
 void idt_reload(void)
 {
@@ -239,30 +222,36 @@ multiboot_module_t *bootmod(int pnr)
 	panic("boot module %d not found", pnr);
 }
 
-int booting_cpu = 0;
-
-void prot_load_selectors(void)
+void prot_load_selectors(unsigned cpu)
 {
-  /* this function is called by both prot_init by the BSP and
-   * the early AP booting code in mpx.S by secondary CPU's.
-   * everything is set up the same except for the TSS that is per-CPU.
-   */
-  x86_lgdt(&gdt_desc);	/* Load gdt */ 
-  idt_init();
-  idt_reload();
-  x86_lldt(0); 			/* No ldt */
-  x86_ltr(TSS_SELECTOR(booting_cpu));
+  struct desctableptr_s gdt_desc;
+
+  init_seg(cpu, KERN_CS_INDEX, INTR_PRIVILEGE, 1);
+  init_seg(cpu, KERN_DS_INDEX, INTR_PRIVILEGE, 0);
+  init_seg(cpu, USER_DS_INDEX, USER_PRIVILEGE, 0);
+  init_seg(cpu, USER_CS_INDEX, USER_PRIVILEGE, 1);
+  tss_init(cpu);
+  gdt_desc.base = (vir_bytes)gdt[cpu];
+  gdt_desc.limit = sizeof(gdt[cpu]) - 1;
+  x86_lgdt(&gdt_desc);
+  x86_lldt(0);
+  x86_ltr(TSS_SELECTOR);
 
   x86_load_kerncs();
   x86_load_ss(KERN_DS_SELECTOR);
-  /* The data segment registers are not used for anything in long mode,
-   * by the kernel nor by processes, and are not switched. Give them a
-   * value that is valid for both.
-   */
+  /* Flat data selectors. FS is user TLS and GS is CPU-local in kernel
+   * mode. Install their bases after loading the null selectors. */
   x86_load_ds(USER_DS_SELECTOR);
   x86_load_es(USER_DS_SELECTOR);
   x86_load_fs(0);
   x86_load_gs(0);
+#ifdef CONFIG_SMP
+  get_cpu_var(cpu, cpu_id) = cpu;
+  ia32_msr_write(AMD_MSR_GSBASE, (vir_bytes)&__cpu_local_vars[cpu] >> 32,
+      (u32_t)(vir_bytes)&__cpu_local_vars[cpu]);
+  ia32_msr_write(AMD_MSR_KERNELGSBASE, 0, 0);
+#endif
+  idt_reload();
 }
 
 /*===========================================================================*
@@ -270,33 +259,11 @@ void prot_load_selectors(void)
  *===========================================================================*/
 void prot_init(void)
 {
-  extern char k_boot_stktop;
-
-  /* Only the software interrupt trap style is implemented; see
-   * usermapped_data_arch.c.
-   */
-
-  memset(gdt, 0, sizeof(gdt));
-  memset(idt, 0, sizeof(idt));
-
-  /* Build GDT, IDT, IDT descriptors. */
-  gdt_desc.base = (vir_bytes) gdt;
-  gdt_desc.limit = sizeof(gdt)-1;
-  idt_desc.base = (vir_bytes) idt;
-  idt_desc.limit = sizeof(idt)-1;
-  tss_init(0, &k_boot_stktop);
-
-  /* Build GDT */
-  init_seg(KERN_CS_INDEX, INTR_PRIVILEGE, 1);
-  init_seg(KERN_DS_INDEX, INTR_PRIVILEGE, 0);
-  init_seg(USER_DS_INDEX, USER_PRIVILEGE, 0);
-  init_seg(USER_CS_INDEX, USER_PRIVILEGE, 1);
-
-  /* Currently the multiboot segments are loaded; which is fine, but
-   * let's replace them with the ones from our own GDT so we test
-   * right away whether they work as expected.
-   */
-  prot_load_selectors();
+  /* Build the shared IDT once. APs must preserve the APIC vectors. */
+  idt_desc.base = (vir_bytes)idt;
+  idt_desc.limit = sizeof(idt) - 1;
+  idt_init();
+  prot_load_selectors(0);
 
   /* Set up a new post-relocate bootstrap pagetable so that
    * we can map in VM, and we no longer rely on pre-relocated
@@ -307,8 +274,6 @@ void prot_init(void)
   pg_noidentity(&kinfo); /* No 1:1 mapping: the direct map replaces it. */
   pg_mapkernel();
   pg_load();
-
-  prot_init_done = 1;
 }
 
 static int alloc_for_vm = 0;
@@ -320,6 +285,9 @@ void arch_post_init(void)
   vm = proc_addr(VM_PROC_NR);
   get_cpulocal_var(ptproc) = vm;
   pg_info(&vm->p_seg.p_cr3, &vm->p_seg.p_cr3_v);
+#ifdef CONFIG_SMP
+  get_cpulocal_var(active_cr3) = vm->p_seg.p_cr3;
+#endif
 }
 
 /* The kernel does not link against libexec on this architecture (see

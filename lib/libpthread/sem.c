@@ -202,7 +202,7 @@ sem_take(sem_t *sem, const struct timespec *abstime)
 	struct _sem_st *s;
 	struct timespec now;
 	unsigned int self;
-	int slot, error;
+	int slot, error, taken;
 
 	if (sem_check(sem) == -1)
 		return -1;
@@ -222,7 +222,8 @@ sem_take(sem_t *sem, const struct timespec *abstime)
 			if (atomic_cas_uint(&s->usem_slot[slot], 0, self) == 0)
 				break;
 		/* Registered (or polling): a post from now on is seen. */
-		if (sem_trydec(s)) {
+		taken = sem_trydec(s);
+		if (taken) {
 			error = 0;
 		} else if (slot < USEM_SLOTS) {
 			error = 0;
@@ -243,7 +244,8 @@ sem_take(sem_t *sem, const struct timespec *abstime)
 			error = 0;		/* SA_RESTART: wait on */
 		if (slot < USEM_SLOTS)
 			s->usem_slot[slot] = 0;
-		if (error == 0 && sem_trydec(s))
+		/* A unit taken above is ours already: do not consume two. */
+		if (taken || (error == 0 && sem_trydec(s)))
 			break;
 		if (error == ETIMEDOUT || error == EINTR) {
 			/* A unit that came meanwhile is still taken. */

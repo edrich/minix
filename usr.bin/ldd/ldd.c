@@ -97,7 +97,9 @@ Obj_Entry *_rtld_objlist;	/* Head of linked list of shared objects */
 Obj_Entry **_rtld_objtail = &_rtld_objlist;
 				/* Link field of last object in list */
 u_int _rtld_objcount;		/* Number of shared objects */
+u_int _rtld_objrelocpending = 1; /* Number of objects pending reloc */
 u_int _rtld_objloads;		/* Number of objects loaded */
+u_int _rtld_objgen;		/* Generation count for _rtld_objlist */
 
 Obj_Entry *_rtld_objmain;	/* The main program shared object */
 size_t _rtld_pagesz;

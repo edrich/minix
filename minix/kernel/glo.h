@@ -28,6 +28,10 @@ extern struct arm_frclock arm_frclock;	  /* ARM free-running timer info */
 extern struct kclockinfo kclockinfo;	  /* clock information */
 extern struct minix_kerninfo minix_kerninfo;
 
+#if defined(CONFIG_SMP) && defined(__x86_64__)
+EXTERN int vm_smp_ready;	/* VM supports synchronous TLB invalidation */
+#endif
+
 EXTERN struct k_randomness krandom; 	/* gather kernel random information */
 
 EXTERN vir_bytes minix_kerninfo_user;

@@ -358,13 +358,20 @@ void context_stop_idle(void)
 	unsigned cpu = cpuid;
 #endif
 
+	context_stop(get_cpulocal_var_ptr(idle_proc));
 	is_idle = get_cpu_var(cpu, cpu_is_idle);
 	get_cpu_var(cpu, cpu_is_idle) = 0;
 
-	context_stop(get_cpulocal_var_ptr(idle_proc));
-
+#ifndef CONFIG_SMP
 	if (is_idle)
 		restart_local_timer();
+#else
+	/* AP periodic timers stay running in idle.  In particular, do not
+	 * restart the countdown on every scheduling IPI: a busy process doing
+	 * frequent IPC would otherwise never receive a local timer tick.
+	 */
+	(void)is_idle;
+#endif
 #if SPROFILE
 	if (sprofiling)
 		get_cpulocal_var(idle_interrupted) = 1;
@@ -437,7 +444,8 @@ get_cpu_ticks(unsigned int cpu, uint64_t ticks[CPUSTATES])
 {
 	int i;
 
-	/* TODO: make this inter-CPU safe! */
+	/* CPUs without a running clock (including parked APs) have no ticks. */
 	for (i = 0; i < CPUSTATES; i++)
-		ticks[i] = tsc_per_state[cpu][i] / tsc_per_tick[cpu];
+		ticks[i] = tsc_per_tick[cpu] ?
+		    tsc_per_state[cpu][i] / tsc_per_tick[cpu] : 0;
 }

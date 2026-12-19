@@ -63,11 +63,11 @@ __RCSID("$NetBSD: search.c,v 1.24 2013/05/06 08:02:20 skrll Exp $");
 Search_Path    *_rtld_invalid_paths;
 
 static Obj_Entry *_rtld_search_library_path(const char *, size_t,
-    const char *, size_t, int);
+    const char *, size_t, int, sigset_t *);
 
 static Obj_Entry *
 _rtld_search_library_path(const char *name, size_t namelen,
-    const char *dir, size_t dirlen, int flags)
+    const char *dir, size_t dirlen, int flags, sigset_t *mask)
 {
 	char pathname[MAXPATHLEN];
 	size_t pathnamelen;
@@ -93,7 +93,7 @@ _rtld_search_library_path(const char *name, size_t namelen,
 	pathname[pathnamelen] = '\0';
 
 	dbg(("  Trying \"%s\"", pathname));
-	obj = _rtld_load_object(pathname, flags);
+	obj = _rtld_load_object(pathname, flags, mask);
 	if (obj == NULL) {
 		Search_Path *path;
 
@@ -115,7 +115,8 @@ _rtld_search_library_path(const char *name, size_t namelen,
  * loaded shared object, whose library search path will be searched.
  */
 Obj_Entry *
-_rtld_load_library(const char *name, const Obj_Entry *refobj, int flags)
+_rtld_load_library(const char *name, const Obj_Entry *refobj, int flags,
+    sigset_t *mask)
 {
 	char tmperror[512], *tmperrorp;
 	Search_Path *sp;
@@ -145,18 +146,18 @@ _rtld_load_library(const char *name, const Obj_Entry *refobj, int flags)
 
 	for (sp = _rtld_paths; sp != NULL; sp = sp->sp_next)
 		if ((obj = _rtld_search_library_path(name, namelen,
-		    sp->sp_path, sp->sp_pathlen, flags)) != NULL)
+		    sp->sp_path, sp->sp_pathlen, flags, mask)) != NULL)
 			goto pathfound;
 
 	if (refobj != NULL)
 		for (sp = refobj->rpaths; sp != NULL; sp = sp->sp_next)
 			if ((obj = _rtld_search_library_path(name,
-			    namelen, sp->sp_path, sp->sp_pathlen, flags)) != NULL)
+			    namelen, sp->sp_path, sp->sp_pathlen, flags, mask)) != NULL)
 				goto pathfound;
 
 	for (sp = _rtld_default_paths; sp != NULL; sp = sp->sp_next)
 		if ((obj = _rtld_search_library_path(name, namelen,
-		    sp->sp_path, sp->sp_pathlen, flags)) != NULL)
+		    sp->sp_path, sp->sp_pathlen, flags, mask)) != NULL)
 			goto pathfound;
 
 	_rtld_error("Shared object \"%s\" not found", name);
@@ -183,7 +184,7 @@ pathfound:
 	return obj;
 
 found:
-	obj = _rtld_load_object(pathname, flags);
+	obj = _rtld_load_object(pathname, flags, mask);
 	if (obj == OBJ_ERR)
 		return NULL;
 

@@ -678,6 +678,9 @@ int arch_enable_paging(struct proc * caller)
 
 	/* load caller's page table */
 	switch_address_space(caller);
+#ifdef CONFIG_SMP
+	smp_start_scheduling();
+#endif
 
 	/* video memory and such stay reachable through the direct map */
 

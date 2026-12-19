@@ -595,8 +595,12 @@ void lwp_vfs_created(struct mproc *rmt)
 /* VFS knows the new thread 'rmt': let it run. */
   int r;
 
-  if (rmt->mp_flags & LWP_ENDING)
-	return;				/* the process is ending it */
+  if (rmt->mp_flags & LWP_ENDING) {
+	/* Exit raced with VFS creation. SCHED never saw this thread,
+	 * so lwp_exit_restart must not stop the inherited scheduler. */
+	rmt->mp_scheduler = NONE;
+	return;
+  }
   if (rmt->mp_scheduler != KERNEL && rmt->mp_scheduler != NONE &&
       (r = sched_start_user(rmt->mp_scheduler, rmt)) != OK) {
 	printf("PM: cannot schedule thread %d: %d\n", rmt->mp_endpoint, r);

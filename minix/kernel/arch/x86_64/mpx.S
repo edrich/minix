@@ -287,6 +287,9 @@ ENTRY(restore_user_context_int)
 
 	movq	BPREG(%rbp), %rbp
 
+#ifdef CONFIG_SMP
+	swapgs
+#endif
 	iretq	/* continue process */
 
 /*===========================================================================*/
@@ -394,16 +397,9 @@ k_initial_stack:
 .space	K_STACK_SIZE
 LABEL(__k_unpaged_k_initial_stktop)
 
-/*
- * the kernel stack
- */
-k_boot_stack:
-.space	K_STACK_SIZE	/* kernel stack */ /* FIXME use macro here */
-LABEL(k_boot_stktop)	/* top of kernel stack */
-
-/* stack for double faults, so that a kernel stack overflow can be reported */
-.space	K_STACK_SIZE
-LABEL(k_df_stktop)
+/* A private IST stack for double faults on each CPU. */
+LABEL(k_df_stacks)
+.space	K_STACK_SIZE * CONFIG_MAX_CPUS
 
 .balign K_STACK_SIZE
 LABEL(k_stacks_start)

@@ -56,6 +56,21 @@ int do_runctl(struct proc * caller, message * m_ptr)
 	  /* check if we must stop a process on a different CPU */
 	  if (rp->p_cpu != cpuid) {
 		  smp_schedule_stop_proc(rp);
+		  /* Waiting for the remote CPU drops the BKL.  The target may
+		   * have entered IPC in the meantime, so repeat the delayed-call
+		   * check after it has acknowledged the stop.
+		   */
+		  if (flags & RC_DELAY) {
+		    if (RTS_ISSET(rp, RTS_SENDING) ||
+		        (rp->p_misc_flags & MF_SC_DEFER)) {
+		      rp->p_misc_flags |= MF_SIG_DELAY;
+		    }
+		    if (rp->p_misc_flags & MF_SIG_DELAY) {
+		      /* This was not yet a normal stop when we delayed it. */
+		      RTS_UNSET(rp, RTS_PROC_STOP);
+		      return(EBUSY);
+		    }
+		  }
 		  break;
 	  }
 #endif

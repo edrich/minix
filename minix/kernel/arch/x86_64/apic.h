@@ -146,17 +146,14 @@ void apic_idt_init(int reset);
 
 #ifdef CONFIG_SMP
 int apic_send_startup_ipi(unsigned cpu, phys_bytes trampoline);
-int apic_send_init_ipi(unsigned cpu, phys_bytes trampoline);
 unsigned int apicid(void);
 void ioapic_set_id(vir_bytes addr, unsigned int id);
-#else
-int apic_single_cpu_init(void);
 #endif
+int apic_bsp_init(void);
 
 void lapic_set_timer_periodic(const unsigned freq);
 void lapic_set_timer_one_shot(const u32_t value);
 void lapic_stop_timer(void);
-void lapic_restart_timer(void);
 
 void ioapic_set_irq(unsigned irq);
 void apic_irq_handle(int irq);

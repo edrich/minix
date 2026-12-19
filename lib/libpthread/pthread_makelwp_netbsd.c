@@ -61,5 +61,20 @@ pthread__makelwp(void (*start_routine)(void *), void *arg, void *priv,
 	uc.uc_link = NULL;
 
 	_lwp_makecontext(&uc, start_routine, arg, priv, stack_base, stack_size);
+#ifdef __minix
+	/* PM can run the new thread on another CPU before the creator gets
+	 * its reply.  Publish the endpoint only after _lwp_create() returns;
+	 * pthread__create_tramp() waits for it before entering user code.
+	 */
+	{
+		lwpid_t lid;
+		int error = _lwp_create(&uc, flag, &lid);
+
+		if (error == 0)
+			__atomic_store_n(newlid, lid, __ATOMIC_RELEASE);
+		return error;
+	}
+#else
 	return _lwp_create(&uc, flag, newlid);
+#endif
 }

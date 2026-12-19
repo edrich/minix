@@ -128,7 +128,7 @@ ELFNAME(ldd)(int fd, char *path, const char *fmt1, const char *fmt2)
 	_rtld_objtail = &_rtld_objmain->next;
 	++_rtld_objmain->refcount;
 
-	(void) _rtld_load_needed_objects(_rtld_objmain, 0);
+	(void) _rtld_load_needed_objects(_rtld_objmain, 0, NULL);
 
 	if (fmt1 == NULL)
 		printf("%s:\n", _rtld_objmain->path);

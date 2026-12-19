@@ -78,8 +78,12 @@ pid_t lpid;
 {
   register struct mproc *rmp;
 
+  /* A process whose parent has reaped it is gone, though its slot stays in
+   * use until VFS has finished its exit: the parent may already look it up.
+   */
   for (rmp = &mproc[0]; rmp < &mproc[NR_PROCS]; rmp++)
-	if ((rmp->mp_flags & (IN_USE | LWP)) == IN_USE && rmp->mp_pid == lpid)
+	if ((rmp->mp_flags & (IN_USE | LWP | TOLD_PARENT)) == IN_USE &&
+	    rmp->mp_pid == lpid)
 		return(rmp);
 
   return(NULL);

@@ -127,9 +127,16 @@ int usermapped_senda_softint(asynmsg_t *table, size_t count);
 
 void switch_k_stack(void * esp, void (* continuation)(void));
 
+#ifdef CONFIG_SMP
+void __switch_address_space(struct proc *, struct proc **, phys_bytes *);
+#define switch_address_space(proc) \
+	__switch_address_space(proc, get_cpulocal_var_ptr(ptproc), \
+	    get_cpulocal_var_ptr(active_cr3))
+#else
 void __switch_address_space(struct proc * p, struct proc ** __ptproc);
 #define switch_address_space(proc)	\
 	__switch_address_space(proc, get_cpulocal_var_ptr(ptproc))
+#endif
 
 void refresh_tlb(void);
 
@@ -182,10 +189,9 @@ void idt_copy_vectors(struct gate_table_s * first);
 void idt_copy_vectors_pic(void);
 void idt_reload(void);
 
-EXTERN void * k_stacks_start;
-extern void * k_stacks;
+extern char k_stacks_start[];
 
-#define get_k_stack_top(cpu)	((void *)(((char*)(k_stacks)) \
+#define get_k_stack_top(cpu)	((void *)(k_stacks_start \
 					+ 2 * ((cpu) + 1) * K_STACK_SIZE))
 
 void mfence(void);
@@ -201,10 +207,8 @@ reg_t read_ebp(void);
 #define get_stack_frame(__X)	((reg_t)__builtin_frame_address(0))
 #endif
 
-/*
- * sets up TSS for a cpu and assigns kernel stack and cpu id
- */
-int tss_init(unsigned cpu, void * kernel_stack);
+/* Load this CPU's GDT, TSS, GS base and the shared IDT. */
+void prot_load_selectors(unsigned cpu);
 
 void int_gate_idt(unsigned vec_nr, vir_bytes offset, unsigned dpl_type);
 

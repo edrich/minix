@@ -191,10 +191,9 @@ static void idle(void)
 
 #ifdef CONFIG_SMP
 	get_cpulocal_var(cpu_is_idle) = 1;
-	/* we don't need to keep time on APs as it is handled on the BSP */
-	if (cpuid != bsp_cpu_id)
-		stop_local_timer();
-	else
+	/* Keep periodic AP timers running in idle.  Only the BSP keeps wall
+	 * time, and a wakeup must not cancel the AP's current countdown.
+	 */
 #endif
 	{
 		/*
@@ -221,6 +220,12 @@ static void idle(void)
 		interrupts_disable();
 		*v = 0;
 	}
+#endif
+#if defined(CONFIG_SMP) && defined(__x86_64__)
+	/* HLT may resume without going through an interrupt handler. In
+	 * that case we still need to acquire the BKL before scheduling. */
+	if (get_cpulocal_var(cpu_is_idle))
+		context_stop_idle();
 #endif
 	/*
 	 * end of accounting for the idle task does not happen here, the kernel
@@ -454,7 +459,9 @@ check_misc_flags:
 	p = arch_finish_switch_to_user();
 	assert(p->p_cpu_time_left);
 
+#if !defined(CONFIG_SMP) || !defined(__x86_64__)
 	context_stop(proc_addr(KERNEL));
+#endif
 
 	/* If the process isn't the owner of FPU, enable the FPU exception */
 	if (get_cpulocal_var(fpu_owner) != p)
@@ -481,7 +488,11 @@ check_misc_flags:
 #endif
 	
 	restart_local_timer();
-	
+#if defined(CONFIG_SMP) && defined(__x86_64__)
+	/* Keep the lock through the last changes to the process flags. */
+	context_stop(proc_addr(KERNEL));
+#endif
+
 	/*
 	 * restore_user_context() carries out the actual mode switch from kernel
 	 * to userspace. This function does not return
@@ -1656,18 +1667,18 @@ void enqueue(
 		  RTS_SET(p, RTS_PREEMPTED); /* calls dequeue() */
   }
 #ifdef CONFIG_SMP
-  /*
-   * if the process was enqueued on a different cpu and the cpu is idle, i.e.
-   * the time is off, we need to wake up that cpu and let it schedule this new
-   * process
-   */
-  else if (get_cpu_var(rp->p_cpu, cpu_is_idle)) {
-	  smp_schedule(rp->p_cpu);
+  else {
+	  /* The remote CPU must check its queue both on wakeup and
+	   * when a higher-priority process becomes runnable. */
+	  struct proc *p = get_cpu_var(rp->p_cpu, proc_ptr);
+	  if (get_cpu_var(rp->p_cpu, cpu_is_idle) ||
+	      (p && p->p_priority > q && (priv(p)->s_flags & PREEMPTIBLE)))
+		  smp_schedule(rp->p_cpu);
   }
 #endif
 
   /* Make note of when this process was added to queue */
-  read_tsc_64(&(get_cpulocal_var(proc_ptr)->p_accounting.enter_queue));
+  read_tsc_64(&rp->p_accounting.enter_queue);
 
 
 #if DEBUG_SANITYCHECKS
@@ -1715,7 +1726,7 @@ static void enqueue_head(struct proc *rp)
   }
 
   /* Make note of when this process was added to queue */
-  read_tsc_64(&(get_cpulocal_var(proc_ptr->p_accounting.enter_queue)));
+  read_tsc_64(&rp->p_accounting.enter_queue);
 
 
   /* Process accounting for scheduling */
@@ -1948,6 +1959,15 @@ void copr_not_available_handler(void)
 	disable_fpu_exception();
 
 	p = get_cpulocal_var(proc_ptr);
+
+	/* On SMP, taking the BKL at entry also serviced this CPU's scheduling
+	 * mailbox, which may have stopped the process (RC_STOP, VM inhibit).
+	 * The requester relies on its saved context, so it must not resume
+	 * here.  Leave the FPU alone; the trap repeats once it runs again, and
+	 * switch_to_user picks another process now.
+	 */
+	if (!proc_is_runnable(p))
+		return;
 
 	/* if FPU is not owned by anyone, do not store anything */
 	local_fpu_owner = get_cpulocal_var_ptr(fpu_owner);

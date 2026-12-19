@@ -31,50 +31,35 @@ static int schedule_process(struct schedproc * rmp, unsigned flags);
 
 #define schedule_process_local(p)	\
 	schedule_process(p, SCHEDULE_CHANGE_PRIO | SCHEDULE_CHANGE_QUANTUM)
-#define schedule_process_migrate(p)	\
-	schedule_process(p, SCHEDULE_CHANGE_CPU)
 
-#define CPU_DEAD	-1
-
-#define cpu_is_available(c)	(cpu_proc[c] >= 0)
-
-#define DEFAULT_USER_TIME_SLICE 200
-
-/* processes created by RS are sysytem processes */
-#define is_system_proc(p)	((p)->parent == RS_PROC_NR)
-
+#ifdef CONFIG_SMP
 static unsigned cpu_proc[CONFIG_MAX_CPUS];
+static int cpu_dead[CONFIG_MAX_CPUS];
+#endif
 
-static void pick_cpu(struct schedproc * proc)
+static void pick_cpu(struct schedproc *proc)
 {
 #ifdef CONFIG_SMP
-	unsigned cpu, c;
-	unsigned cpu_load = (unsigned) -1;
-	
-	if (machine.processors_count == 1) {
-		proc->cpu = machine.bsp_id;
-		return;
-	}
+	unsigned c, load = (unsigned)-1;
 
-	/* schedule sysytem processes only on the boot cpu */
-	if (is_system_proc(proc)) {
-		proc->cpu = machine.bsp_id;
+	/* Keep services and init on the BSP. Balance ordinary processes
+	 * once at admission. Priority and quantum changes retain affinity.
+	 * With two or more APs, leave the BSP to the services: a user process
+	 * there only runs when PM, VFS and the drivers are idle, and a busy
+	 * client on an AP can keep them from ever being idle (test79 slowed
+	 * down by 25x).  With a single AP, use both CPUs as before.
+	 */
+	if (!(proc->flags & BALANCED))
 		return;
-	}
-
-	/* if no other cpu available, try BSP */
-	cpu = machine.bsp_id;
-	for (c = 0; c < machine.processors_count; c++) {
-		/* skip dead cpus */
-		if (!cpu_is_available(c))
+	proc->cpu = machine.bsp_id;
+	for (c = 0; c < machine.processors_count && c < CONFIG_MAX_CPUS; c++) {
+		if (c == machine.bsp_id && machine.processors_count > 2)
 			continue;
-		if (c != machine.bsp_id && cpu_load > cpu_proc[c]) {
-			cpu_load = cpu_proc[c];
-			cpu = c;
+		if (!cpu_dead[c] && cpu_proc[c] < load) {
+			load = cpu_proc[c];
+			proc->cpu = c;
 		}
 	}
-	proc->cpu = cpu;
-	cpu_proc[cpu]++;
 #else
 	proc->cpu = 0;
 #endif
@@ -127,7 +112,8 @@ int do_stop_scheduling(message *m_ptr)
 
 	rmp = &schedproc[proc_nr_n];
 #ifdef CONFIG_SMP
-	cpu_proc[rmp->cpu]--;
+	if (rmp->flags & BALANCED)
+		cpu_proc[rmp->cpu]--;
 #endif
 	rmp->flags = 0; /*&= ~IN_USE;*/
 
@@ -165,33 +151,12 @@ int do_start_scheduling(message *m_ptr)
 		return EINVAL;
 	}
 
-	/* Inherit current priority and time slice from parent. Since there
-	 * is currently only one scheduler scheduling the whole system, this
-	 * value is local and we assert that the parent endpoint is valid */
-	if (rmp->endpoint == rmp->parent) {
-		/* We have a special case here for init, which is the first
-		   process scheduled, and the parent of itself. */
-		rmp->priority   = USER_Q;
-		rmp->time_slice = DEFAULT_USER_TIME_SLICE;
-
-		/*
-		 * Since kernel never changes the cpu of a process, all are
-		 * started on the BSP and the userspace scheduling hasn't
-		 * changed that yet either, we can be sure that BSP is the
-		 * processor where the processes run now.
-		 */
-#ifdef CONFIG_SMP
-		rmp->cpu = machine.bsp_id;
-		/* FIXME set the cpu mask */
-#endif
-	}
-	
+	rmp->cpu = machine.bsp_id;
+	rmp->flags = 0;
 	switch (m_ptr->m_type) {
 
 	case SCHEDULING_START:
-		/* We have a special case here for system processes, for which
-		 * quanum and priority are set explicitly rather than inherited 
-		 * from the parent */
+		/* Services and init have an explicit priority and quantum. */
 		rmp->priority   = rmp->max_priority;
 		rmp->time_slice = m_ptr->m_lsys_sched_scheduling_start.quantum;
 		break;
@@ -206,6 +171,7 @@ int do_start_scheduling(message *m_ptr)
 
 		rmp->priority = schedproc[parent_nr_n].priority;
 		rmp->time_slice = schedproc[parent_nr_n].time_slice;
+		rmp->flags |= BALANCED;
 		break;
 		
 	default: 
@@ -220,22 +186,32 @@ int do_start_scheduling(message *m_ptr)
 			rmp->endpoint, rv);
 		return rv;
 	}
-	rmp->flags = IN_USE;
+	rmp->flags |= IN_USE;
 
 	/* Schedule the process, giving it some quantum */
 	pick_cpu(rmp);
 	while ((rv = schedule_process(rmp, SCHEDULE_CHANGE_ALL)) == EBADCPU) {
-		/* don't try this CPU ever again */
-		cpu_proc[rmp->cpu] = CPU_DEAD;
+#ifdef CONFIG_SMP
+		if (!(rmp->flags & BALANCED) || rmp->cpu == machine.bsp_id)
+			break;
+		cpu_dead[rmp->cpu] = 1;
 		pick_cpu(rmp);
+#else
+		break;
+#endif
 	}
 
 	if (rv != OK) {
+		rmp->flags = 0;
 		printf("Sched: Error while scheduling process, kernel replied %d\n",
 			rv);
 		return rv;
 	}
 
+#ifdef CONFIG_SMP
+	if (rmp->flags & BALANCED)
+		cpu_proc[rmp->cpu]++;
+#endif
 	/* Mark ourselves as the new scheduler.
 	 * By default, processes are scheduled by the parents scheduler. In case
 	 * this scheduler would want to delegate scheduling to another
@@ -298,8 +274,6 @@ static int schedule_process(struct schedproc * rmp, unsigned flags)
 {
 	int err;
 	int new_prio, new_quantum, new_cpu, niced;
-
-	pick_cpu(rmp);
 
 	if (flags & SCHEDULE_CHANGE_PRIO)
 		new_prio = rmp->priority;

@@ -705,10 +705,13 @@ close_fd(struct fproc * rfp, int fd_nr, int may_suspend)
    */
   *fd_slot(rfp, fd_nr) = NULL;
 
-  r = close_filp(rfilp, may_suspend);
-
+  /* With the slot, before close_filp() may block: a free descriptor must
+   * not keep the bit, or the next one opened there inherits it.
+   */
   if (fd_nr < OPEN_MAX)
 	FD_CLR(fd_nr, &rfp->fp_cloexec_set);
+
+  r = close_filp(rfilp, may_suspend);
 
   /* Check to see if the file is locked.  If so, release all locks. */
   if (nr_locks > 0) {

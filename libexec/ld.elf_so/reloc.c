@@ -151,6 +151,10 @@ _rtld_relocate_objects(Obj_Entry *first, bool bind_now)
 	int ok = 1;
 
 	for (obj = first; obj != NULL; obj = obj->next) {
+		if (obj->relocated)
+			continue;
+		obj->relocated = true;
+		_rtld_objrelocpending--;
 		if (obj->nbuckets == 0 || obj->nchains == 0 ||
 		    obj->buckets == NULL || obj->symtab == NULL ||
 		    obj->strtab == NULL) {

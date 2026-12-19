@@ -7,23 +7,22 @@
 
 #ifndef __ASSEMBLY__
 
-/* returns the current cpu id */
-#define cpuid	(((reg_t *)(((reg_t)get_stack_frame() + (K_STACK_SIZE - 1)) \
-						& ~(K_STACK_SIZE - 1)))[-1])
-/* 
- * in case apic or smp is disabled in boot monitor, we need to finish single cpu
- * boot using the legacy PIC
- */
-#define smp_single_cpu_fallback() do {		\
-	  tss_init(0, get_k_stack_top(0));	\
-	  bsp_cpu_id = 0;			\
-	  ncpus = 1;				\
-	  bsp_finish_booting();			\
-} while(0)
+/* GS points at this processor's __cpu_local_vars in kernel mode.
+ * Reading the first word also works on the bootstrap and IST stacks. */
+static inline unsigned
+cpu_number(void)
+{
+	unsigned id;
 
+	__asm__ volatile("movl %%gs:0, %0" : "=r" (id));
+	return id;
+}
+#define cpuid cpu_number()
+
+void smp_ap_boot(unsigned cpu);
+void smp_start_scheduling(void);
+void smp_flush_tlb(phys_bytes root);
 extern unsigned char cpuid2apicid[CONFIG_MAX_CPUS];
-
-#define barrier()	do { mfence(); } while(0)
 
 #endif
 

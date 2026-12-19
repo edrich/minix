@@ -1,3 +1,27 @@
+20261216:
+	amd64 kernels built with CONFIG_SMP=yes and CONFIG_MAX_CPUS above
+	one can start secondary CPUs with no_apic=0. They halt in long
+	mode by default. Add smp_sched=1 for experimental scheduling
+	across CPUs, or no_smp=1 to skip secondary startup entirely.
+	For scheduling, rebuild the MINIX headers, kernel, VM, PM, SCHED,
+	MIB and the ramdisk with procfs. Build SCHED and the kernel
+	with the same CPU limit. Threads can run on separate CPUs once
+	VM confirms support for synchronous TLB invalidation. An older
+	VM keeps scheduling on the boot CPU. See docs/amd64.md for the
+	separate build and QEMU checks. Idle APs keep their local timers
+	periodic, and a scheduling wakeup no longer restarts the countdown;
+	process-virtual and profiling timers therefore continue across IPC.
+	Delayed stops also recheck for in-flight IPC after the remote CPU has
+	acknowledged the stop, preserving PM's signal-delivery state.
+
+	libpthread now serializes mutex unlock with waiters, publishes a new
+	thread's endpoint before it can block or exit, and takes exactly one
+	unit per semaphore wait.  rtld waits for a DSO's old incarnation to
+	finish dlclose() before reusing its name, and tracks relocations per
+	object when lookups wait.  Rebuild and install libpthread, ld.elf_so
+	and ldd together.  test111 now leaves libm out of its own DT_NEEDED
+	entries so its threaded dlopen/dlclose test covers real unloads.
+
 20261214:
 	VM may map up to 1792 files at once (all processes together; it
 	was OPEN_MAX, 255, and a desktop ran out: mmap() of a file failed

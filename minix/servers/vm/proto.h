@@ -103,6 +103,13 @@ void pt_init_mem(void);
 void pt_check(struct vmproc *vmp);
 int pt_new(pt_t *pt);
 void pt_free(pt_t *pt);
+#ifdef __x86_64__
+void pt_batch_begin(pt_t *pt);
+void pt_batch_end(pt_t *pt);
+#else
+#define pt_batch_begin(pt) ((void)0)
+#define pt_batch_end(pt) ((void)0)
+#endif
 int pt_map_in_range(struct vmproc *src_vmp, struct vmproc *dst_vmp,
 	vir_bytes start, vir_bytes end);
 int pt_ptmap(struct vmproc *src_vmp, struct vmproc *dst_vmp);

@@ -17,7 +17,7 @@
 #define SET_BIT(map,bit) ( MAP_CHUNK(map,bit) |= (1 << CHUNK_OFFSET(bit) ))
 #define UNSET_BIT(map,bit) ( MAP_CHUNK(map,bit) &= ~(1 << CHUNK_OFFSET(bit) ))
 
-#if defined(CONFIG_SMP) && defined(__GNUC__)
+#if defined(__kernel__) && defined(CONFIG_SMP) && defined(__GNUC__)
 #ifndef __ASSEMBLY__
 static inline void bits_fill(bitchunk_t * chunks, unsigned bits)
 {

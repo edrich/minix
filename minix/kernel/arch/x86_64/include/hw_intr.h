@@ -36,7 +36,9 @@ void eoi_8259_slave(void);
 					lapic_disable();		\
 				} while (0)
 #ifdef CONFIG_SMP
-#define ipi_ack			apic_eoi
+/* apic_asm.S acknowledges returning handlers. The halt handler
+ * acknowledges through stop_local_timer() before stopping. */
+#define ipi_ack()		((void)0)
 #endif
 
 #else

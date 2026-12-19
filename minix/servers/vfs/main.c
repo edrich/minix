@@ -688,6 +688,28 @@ void service_pm_postponed(void)
   memset(&m_out, 0, sizeof(m_out));
 
   switch(job_call_nr) {
+  case VFS_PM_FORK:
+  case VFS_PM_SRV_FORK:
+	proc_e = job_m_in.VFS_PM_ENDPT;
+
+	/* Running in the child's free slot (see service_pm); pm_fork() copies
+	 * the parent's slot over it, but the work still belongs to us.
+	 */
+	assert(fp == &fproc[_ENDPOINT_P(proc_e)]);
+	pm_fork(job_m_in.VFS_PM_PENDPT, proc_e, job_m_in.VFS_PM_CPID);
+	fp->fp_flags |= FP_PM_WORK;	/* pm_fork() reset the flags */
+	m_out.m_type = VFS_PM_FORK_REPLY;
+
+	if (job_call_nr == VFS_PM_SRV_FORK) {
+		m_out.m_type = VFS_PM_SRV_FORK_REPLY;
+		pm_setuid(proc_e, job_m_in.VFS_PM_REUID, job_m_in.VFS_PM_REUID);
+		pm_setgid(proc_e, job_m_in.VFS_PM_REGID, job_m_in.VFS_PM_REGID);
+	}
+
+	m_out.VFS_PM_ENDPT = proc_e;
+
+	break;
+
   case VFS_PM_EXEC_CHECK:
   case VFS_PM_EXEC:
 	proc_e = job_m_in.VFS_PM_ENDPT;
@@ -864,29 +886,23 @@ static void service_pm(void)
   case VFS_PM_FORK:
   case VFS_PM_SRV_FORK:
 	{
-		endpoint_t pproc_e, proc_e;
-		pid_t child_pid;
-		uid_t reuid;
-		gid_t regid;
+		slot = _ENDPOINT_P(m_in.VFS_PM_ENDPT);
+		if (slot < 0 || slot >= NR_PROCS)
+			panic("VFS: bogus child for forking: %d",
+			    m_in.VFS_PM_ENDPT);
 
-		pproc_e = m_in.VFS_PM_PENDPT;
-		proc_e = m_in.VFS_PM_ENDPT;
-		child_pid = m_in.VFS_PM_CPID;
-		reuid = m_in.VFS_PM_REUID;
-		regid = m_in.VFS_PM_REGID;
+		/* The child gets a copy of the parent's file descriptors.
+		 * Another thread of the parent (Phase 13) may be in the middle
+		 * of a call that changes them, such as a close() waiting for
+		 * its file system, so copy them in a worker that can wait for
+		 * the parent's process lock.  The work belongs to the child's
+		 * free slot: PM sends nothing else for the child until the
+		 * reply, but may for the parent (a signal, its exit).
+		 */
+		worker_start(&fproc[slot], NULL, &m_in, FALSE /*use_spare*/);
 
-		pm_fork(pproc_e, proc_e, child_pid);
-		m_out.m_type = VFS_PM_FORK_REPLY;
-
-		if (call_nr == VFS_PM_SRV_FORK) {
-			m_out.m_type = VFS_PM_SRV_FORK_REPLY;
-			pm_setuid(proc_e, reuid, reuid);
-			pm_setgid(proc_e, regid, regid);
-		}
-
-		m_out.VFS_PM_ENDPT = proc_e;
+		return;
 	}
-	break;
   case VFS_PM_LWP_CREATE:
 	{
 		endpoint_t proc_e = m_in.VFS_PM_ENDPT;

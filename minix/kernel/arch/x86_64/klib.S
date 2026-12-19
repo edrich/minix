@@ -473,7 +473,7 @@ ENTRY(ia32_msr_write)
 /*===========================================================================*/
 /*			      __switch_address_space			     */
 /*===========================================================================*/
-/* PUBLIC void __switch_address_space(struct proc *p, struct ** ptproc)
+/* __switch_address_space(p, ptproc[, active_cr3])
  *
  * sets the %cr3 register to the supplied value if it is not already set to the
  * same value in which case it would only result in an extra TLB flush which is
@@ -492,10 +492,14 @@ ENTRY(__switch_address_space)
 	 */
 	movq	%cr3, %rcx
 	cmpq	%rcx, %rax
-	je	0f
+	je	1f
 	movq	%rax, %cr3
-	/* set ptproc */
+1:	/* Threads may have the same root but different process slots. */
 	movq	%rdi, (%rsi)
+#ifdef CONFIG_SMP
+	/* Publish the root under the BKL, including same-root switches. */
+	movq	%rax, (%rdx)
+#endif
 0:
 	ret
 

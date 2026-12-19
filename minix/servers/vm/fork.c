@@ -76,6 +76,7 @@ int do_fork(message *msg)
   if(map_proc_copy(vmc, vmp) != OK) {
 	printf("VM: fork: map_proc_copy failed\n");
 	pt_free(&vmc->vm_pt);
+	map_free_proc(vmc);
 	return(ENOMEM);
   }
 

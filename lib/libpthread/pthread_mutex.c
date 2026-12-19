@@ -472,7 +472,15 @@ pthread_mutex_unlock(pthread_mutex_t *ptm)
 	membar_exit();
 #endif
 	self = pthread__self();
+#ifdef __minix
+	/* MINIX has no per-thread CPU status, so mutex_setwaiters cannot
+	 * spin until a running owner leaves its non-interlocked CAS window.
+	 * Serialize unlock with a waiter setting MUTEX_WAITERS_BIT instead.
+	 */
+	value = atomic_cas_ptr(&ptm->ptm_owner, self, NULL);
+#else
 	value = atomic_cas_ptr_ni(&ptm->ptm_owner, self, NULL);
+#endif
 	if (__predict_true(value == self)) {
 		pthread__smt_wake();
 		return 0;

@@ -37,3 +37,4 @@ EXTERN struct schedproc {
 
 /* Flag values */
 #define IN_USE		0x00001	/* set when 'schedproc' slot in use */
+#define BALANCED	0x00002	/* counted in cpu_proc, placed by pick_cpu */

@@ -273,28 +273,40 @@ static void *worker_main(void *arg)
 	if (grp != NULL)
 		lock_proc(grp);
 
-	/* The following two blocks could be run in a loop until both the
-	 * conditions are no longer met, but it is currently impossible that
-	 * more normal work is present after postponed PM work has been done.
+	/* Perform normal work, then postponed PM work, until neither is left.
+	 * Normal work may arrive while PM work runs: PM's request to end a
+	 * thread is asynchronous, so the kernel may hand it to us before a
+	 * call the thread had sent already, and the PM work may wait for the
+	 * process's lock (Phase 13).  If the PM work freed the slot (an exit),
+	 * the call is dropped: its caller is gone, PM clears it.
 	 */
+	for (;;) {
+		/* Perform normal work, if any. */
+		if (fp->fp_func != NULL) {
+			if (fp->fp_endpoint == NONE) {
+				fp->fp_func = NULL;
+				continue;
+			}
 
-	/* Perform normal work, if any. */
-	if (fp->fp_func != NULL) {
-		self->w_m_in = fp->fp_msg;
-		err_code = OK;
+			self->w_m_in = fp->fp_msg;
+			err_code = OK;
 
-		fp->fp_func();
+			fp->fp_func();
 
-		fp->fp_func = NULL;	/* deliberately unset AFTER the call */
-	}
+			fp->fp_func = NULL; /* deliberately unset AFTER the call */
+		}
 
-	/* Perform postponed PM work, if any. */
-	if (fp->fp_flags & FP_PM_WORK) {
-		self->w_m_in = fp->fp_pm_msg;
+		/* Perform postponed PM work, if any. */
+		if (fp->fp_flags & FP_PM_WORK) {
+			self->w_m_in = fp->fp_pm_msg;
 
-		service_pm_postponed();
+			service_pm_postponed();
 
-		fp->fp_flags &= ~FP_PM_WORK;
+			fp->fp_flags &= ~FP_PM_WORK;
+			continue;
+		}
+
+		break;
 	}
 
 	/* Perform cleanup actions. */
@@ -429,7 +441,10 @@ void worker_start(struct fproc *rfp, void (*func)(void), message *m_ptr,
   } else {
 	/* Some cleanup step forgotten somewhere? */
 	if (has_normal_work || has_pm_work)
-		panic("worker administration error");
+		panic("worker administration error: slot %d ep %d flags 0x%x "
+		    "func %p msg %d pm msg %d new %d", (int)(rfp - fproc),
+		    rfp->fp_endpoint, rfp->fp_flags, (void *)rfp->fp_func,
+		    rfp->fp_msg.m_type, rfp->fp_pm_msg.m_type, m_ptr->m_type);
   }
 
   /* Save the work to be performed. */

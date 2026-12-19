@@ -461,6 +461,10 @@ close_filp(struct filp * f, int may_suspend)
 
   r = OK;
 
+  /* Selects of other threads of the process may still use the filp. */
+  if (f->filp_count - 1 == 0 && f->filp_selectors > 0)
+	select_filp_closed(f);
+
   if (f->filp_count - 1 == 0 && f->filp_mode != FILP_CLOSED) {
 	/* Check to see if the file is special. */
 	if (S_ISCHR(vp->v_mode) || S_ISBLK(vp->v_mode) ||

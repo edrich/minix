@@ -36,6 +36,10 @@
  */
 extern struct __cpu_local_vars {
 
+#if defined(CONFIG_SMP) && defined(__x86_64__)
+	unsigned cpu_id; /* %gs:0, see arch_smp.h */
+#endif
+
 /* Process scheduling information and the kernel reentry count. */
 	struct proc *proc_ptr;/* pointer to currently running process */
 	struct proc *bill_ptr;/* process to bill for clock ticks */
@@ -53,6 +57,10 @@ extern struct __cpu_local_vars {
  * pagetables. Therefore we cannot use the proc_ptr pointer
  */
 	struct proc * ptproc;
+#if defined(CONFIG_SMP) && defined(__x86_64__)
+	/* The process slot can change while this root is still loaded. */
+	phys_bytes active_cr3;
+#endif
 
 /* CPU private run queues */
 	struct proc * run_q_head[NR_SCHED_QUEUES]; /* ptrs to ready list headers */

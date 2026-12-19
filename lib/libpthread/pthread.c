@@ -600,15 +600,20 @@ pthread__create_tramp(void *cookie)
 
 	self = cookie;
 
+#ifdef __minix
+	/* PM replies to the creator asynchronously and can run this thread
+	 * first.  Do not let it block, exit and be recycled before the creator
+	 * publishes pt_lid: wakeup paths use that endpoint.
+	 */
+	while (__atomic_load_n(&self->pt_lid, __ATOMIC_ACQUIRE) == 0)
+		sched_yield();
+#endif
+
 	/*
 	 * Throw away some stack in a feeble attempt to reduce cache
 	 * thrash.  May help for SMT processors.  XXX We should not
 	 * be allocating stacks on fixed 2MB boundaries.  Needs a
 	 * thread register or decent thread local storage.
-	 *
-	 * Note that we may race with the kernel in _lwp_create(),
-	 * and so pt_lid can be unset at this point, but we don't
-	 * care.
 	 */
 	(void)alloca(((unsigned)self->pt_lid & 7) << 8);
 

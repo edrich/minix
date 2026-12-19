@@ -12,8 +12,8 @@ struct cpu cpus[CONFIG_MAX_CPUS];
 
 /* info passed to another cpu along with a sched ipi */
 struct sched_ipi_data {
-	volatile u32_t	flags;
-	volatile u32_t	data;
+	u32_t flags;
+	struct proc *data;
 };
 
 static struct sched_ipi_data  sched_ipi_data[CONFIG_MAX_CPUS];
@@ -21,6 +21,7 @@ static struct sched_ipi_data  sched_ipi_data[CONFIG_MAX_CPUS];
 #define SCHED_IPI_STOP_PROC	1
 #define SCHED_IPI_VM_INHIBIT	2
 #define SCHED_IPI_SAVE_CTX	4
+#define SCHED_IPI_FLUSH_TLB	8
 
 static volatile unsigned ap_cpus_booted;
 
@@ -65,56 +66,83 @@ void smp_schedule(unsigned cpu)
 	arch_send_smp_schedule_ipi(cpu);
 }
 
-void smp_sched_handler(void);
-
-/*
- * tell another cpu about a task to do and return only after the cpu acks that
- * the task is finished. Also wait before it finishes task sent by another cpu
- * to the same one.
- */
-static void smp_schedule_sync(struct proc * p, unsigned task)
+/* Wait without the BKL. Two CPUs may send requests to each other
+ * while interrupts are disabled, so service our own mailbox too. */
+static void wait_for_ipi(unsigned cpu)
 {
-	unsigned cpu = p->p_cpu;
-	unsigned mycpu = cpuid;
+	unsigned self = cpuid;
+	u64_t start, now;
 
-	assert(cpu != mycpu);
-	/*
-	 * if some other cpu made a request to the same cpu, wait until it is
-	 * done before proceeding
-	 */
-	if (sched_ipi_data[cpu].flags != 0) {
-		BKL_UNLOCK();
-		while (sched_ipi_data[cpu].flags != 0) {
-			if (sched_ipi_data[mycpu].flags) {
-				BKL_LOCK();
-				smp_sched_handler();
-				BKL_UNLOCK();
-			}
-		}
-		BKL_LOCK();
-	}
-
-	sched_ipi_data[cpu].data = (u32_t) p;
-	sched_ipi_data[cpu].flags |= task;
-	__insn_barrier();
-	arch_send_smp_schedule_ipi(cpu);
-
-	/* wait until the destination cpu finishes its job */
+	read_tsc_64(&start);
 	BKL_UNLOCK();
-	while (sched_ipi_data[cpu].flags != 0) {
-		if (sched_ipi_data[mycpu].flags) {
+	while (__atomic_load_n(&sched_ipi_data[cpu].flags, __ATOMIC_ACQUIRE)) {
+		if (__atomic_load_n(&sched_ipi_data[self].flags, __ATOMIC_RELAXED)) {
 			BKL_LOCK();
 			smp_sched_handler();
 			BKL_UNLOCK();
+		}
+		arch_pause();
+		read_tsc_64(&now);
+		if (now - start > 5 * cpu_get_freq(self)) {
+			BKL_LOCK();
+			if (__atomic_load_n(&sched_ipi_data[cpu].flags,
+			    __ATOMIC_ACQUIRE))
+				panic("SMP: CPU %u did not acknowledge IPI", cpu);
+			return;
 		}
 	}
 	BKL_LOCK();
 }
 
+static void smp_schedule_sync(unsigned cpu, struct proc *p, unsigned task)
+{
+	struct sched_ipi_data *req;
+
+	assert(cpu != cpuid && cpu < ncpus && cpu_is_ready(cpu));
+	req = &sched_ipi_data[cpu];
+	/* Recheck after taking the BKL since another sender can get it first. */
+	while (__atomic_load_n(&req->flags, __ATOMIC_ACQUIRE))
+		wait_for_ipi(cpu);
+
+	req->data = p;
+	__atomic_store_n(&req->flags, task, __ATOMIC_RELEASE);
+	arch_send_smp_schedule_ipi(cpu);
+	wait_for_ipi(cpu);
+}
+
+#ifdef __x86_64__
+/* VM has already changed the PTEs. Each CPU either reloads CR3 before
+ * acknowledging or switches roots (which also flushes non-global entries).
+ * Check the loaded root, since an LWP can use the leader's page table.
+ * No process pointer needs to survive the wait with the BKL dropped. */
+void smp_flush_tlb(phys_bytes root)
+{
+	unsigned cpu;
+
+	for (cpu = 0; cpu < ncpus; cpu++) {
+		if (cpu == cpuid || !cpu_is_ready(cpu))
+			continue;
+		if (get_cpu_var(cpu, active_cr3) == root)
+			smp_schedule_sync(cpu, NULL, SCHED_IPI_FLUSH_TLB);
+	}
+}
+#endif
+
+/* A process made unrunnable from another CPU (e.g. by cause_sig) keeps
+ * executing in user mode until its own CPU next enters the kernel; until then
+ * its saved context is stale.  Under the BKL, that CPU's proc_ptr still names
+ * it exactly in that window.
+ */
+static int proc_needs_ipi(struct proc * p)
+{
+	return proc_is_runnable(p) ||
+	    (p->p_cpu != cpuid && get_cpu_var(p->p_cpu, proc_ptr) == p);
+}
+
 void smp_schedule_stop_proc(struct proc * p)
 {
-	if (proc_is_runnable(p))
-		smp_schedule_sync(p, SCHED_IPI_STOP_PROC);
+	if (proc_needs_ipi(p))
+		smp_schedule_sync(p->p_cpu, p, SCHED_IPI_STOP_PROC);
 	else
 		RTS_SET(p, RTS_PROC_STOP);
 	assert(RTS_ISSET(p, RTS_PROC_STOP));
@@ -122,8 +150,8 @@ void smp_schedule_stop_proc(struct proc * p)
 
 void smp_schedule_vminhibit(struct proc * p)
 {
-	if (proc_is_runnable(p))
-		smp_schedule_sync(p, SCHED_IPI_VM_INHIBIT);
+	if (proc_needs_ipi(p))
+		smp_schedule_sync(p->p_cpu, p, SCHED_IPI_VM_INHIBIT);
 	else
 		RTS_SET(p, RTS_VMINHIBIT);
 	assert(RTS_ISSET(p, RTS_VMINHIBIT));
@@ -135,7 +163,7 @@ void smp_schedule_stop_proc_save_ctx(struct proc * p)
 	 * stop the processes and force the complete context of the process to
 	 * be saved (i.e. including FPU state and such)
 	 */
-	smp_schedule_sync(p, SCHED_IPI_STOP_PROC | SCHED_IPI_SAVE_CTX);
+	smp_schedule_sync(p->p_cpu, p, SCHED_IPI_STOP_PROC | SCHED_IPI_SAVE_CTX);
 	assert(RTS_ISSET(p, RTS_PROC_STOP));
 }
 
@@ -145,7 +173,7 @@ void smp_schedule_migrate_proc(struct proc * p, unsigned dest_cpu)
 	 * stop the processes and force the complete context of the process to
 	 * be saved (i.e. including FPU state and such)
 	 */
-	smp_schedule_sync(p, SCHED_IPI_STOP_PROC | SCHED_IPI_SAVE_CTX);
+	smp_schedule_sync(p->p_cpu, p, SCHED_IPI_STOP_PROC | SCHED_IPI_SAVE_CTX);
 	assert(RTS_ISSET(p, RTS_PROC_STOP));
 	
 	/* assign the new cpu and let the process run again */
@@ -158,12 +186,16 @@ void smp_sched_handler(void)
 	unsigned flgs;
 	unsigned cpu = cpuid;
 
-	flgs = sched_ipi_data[cpu].flags;
+	flgs = __atomic_load_n(&sched_ipi_data[cpu].flags, __ATOMIC_ACQUIRE);
 
 	if (flgs) {
 		struct proc * p;
-		p = (struct proc *)sched_ipi_data[cpu].data;
+		p = sched_ipi_data[cpu].data;
 
+#ifdef __x86_64__
+		if (flgs & SCHED_IPI_FLUSH_TLB)
+			reload_cr3();
+#endif
 		if (flgs & SCHED_IPI_STOP_PROC) {
 			RTS_SET(p, RTS_PROC_STOP);
 		}
@@ -180,10 +212,9 @@ void smp_sched_handler(void)
 		if (flgs & SCHED_IPI_VM_INHIBIT) {
 			RTS_SET(p, RTS_VMINHIBIT);
 		}
+		/* Publish completion only after the requested work is done. */
+		__atomic_store_n(&sched_ipi_data[cpu].flags, 0, __ATOMIC_RELEASE);
 	}
-
-	__insn_barrier();
-	sched_ipi_data[cpu].flags = 0;
 }
 
 /*

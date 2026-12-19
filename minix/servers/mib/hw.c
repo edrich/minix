@@ -102,8 +102,8 @@ static struct mib_node mib_hw_table[] = {
 /* 1*/	[HW_MACHINE]		= MIB_STRING(_P | _RO, mach, "machine",
 				    "Machine class"),
 /* 2*/	/* HW_MODEL: not yet supported */
-/* 3*/	[HW_NCPU]		= MIB_INT(_P | _RO, CONFIG_MAX_CPUS,
-				    "ncpu", "Number of CPUs configured"),
+/* 3*/	[HW_NCPU]		= MIB_FUNC(_P | _RO | CTLTYPE_INT, sizeof(int),
+				    mib_hw_ncpuonline, "ncpu", "Number of CPUs configured"),
 /* 4*/	[HW_BYTEORDER]		= MIB_INT(_P | _RO, BYTE_ORDER, "byteorder",
 				    "System byte order"),
 /* 5*/	[HW_PHYSMEM]		= MIB_FUNC(_P | _RO | CTLFLAG_UNSIGNED |

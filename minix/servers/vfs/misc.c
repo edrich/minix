@@ -646,9 +646,10 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
  * The parent and child parameters tell who forked off whom. The file
  * system uses the same slot numbers as the kernel.  Only PM makes this call.
  */
-  struct fproc *cp, *pp;
-  int i, parentno, childno;
+  struct fproc *cp, *pp, *grp;
+  int i, parentno, childno, ended;
   mutex_t c_fp_lock;
+  struct worker_thread *c_worker;
 
   /* Check up-to-dateness of fproc. */
   okendpt(pproc, &parentno);
@@ -667,15 +668,48 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
   /* However, the mutex variables belong to a slot and must stay the same. */
   pp = &fproc[parentno];
   cp = &fproc[childno];
+
+  /* Copy a consistent descriptor table: wait until no call of another
+   * thread of the parent process (Phase 13) is in progress.  The caller
+   * holds the child's slot lock, which no one else takes.
+   */
+  grp = pp->fp_grp;
+  lock_proc(grp);
+
+  /* The lock and the worker administration belong to the slot: we run as
+   * the child's work, while the parent's slot may have work of its own.
+   */
   c_fp_lock = cp->fp_lock;
+  c_worker = cp->fp_worker;
   *cp = *pp;
   cp->fp_lock = c_fp_lock;
+  cp->fp_worker = c_worker;
+  cp->fp_func = NULL;
+  cp->fp_blocked_on = FP_BLOCKED_ON_NONE;
 
   /* The parent may be a thread: the child is a process of its own, with a
    * copy of the parent process's part.
    */
   cp->fp_grp = cp;
-  cp->fp_p = pp->fp_grp->fp_p;
+  cp->fp_p = grp->fp_p;
+
+  /* Another thread may have ended the parent process while we waited (PM
+   * ends its threads, the forking one included, first).  Its descriptors
+   * and directories are gone: the child starts in the root directory with
+   * none, and PM still wakes it.
+   */
+  ended = (pp->fp_endpoint != pproc || grp->fp_pid == PID_FREE);
+  if (ended) {
+	struct vmnt *vmp = find_vmnt(ROOT_FS_E);
+
+	printf("VFS: fork: parent %d ended during the fork\n", pproc);
+	for (i = 0; i < OPEN_MAX; i++)
+		cp->fp_filp[i] = NULL;
+	FD_ZERO(&cp->fp_cloexec_set);
+	cp->fp_rd = cp->fp_wd = (vmp != NULL) ? vmp->m_root_node : NULL;
+	if (cp->fp_rd == NULL)
+		panic("VFS: fork: no root directory");
+  }
 
   /* Increase the counters in the 'filp' table. */
   for (i = 0; i < OPEN_MAX; i++)
@@ -685,10 +719,8 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
   cp->fp_pid = cpid;
   cp->fp_endpoint = cproc;
 
-#if !defined(NDEBUG)
   /* A forking process cannot possibly be suspended on anything. */
-  assert(pp->fp_blocked_on == FP_BLOCKED_ON_NONE);
-#endif /* !defined(NDEBUG) */
+  assert(ended || pp->fp_blocked_on == FP_BLOCKED_ON_NONE);
 
   /* A child is not a process leader, not being revived, etc. */
   cp->fp_flags = FP_NOFLAGS;
@@ -697,6 +729,8 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
   /* Record the fact that both root and working dir have another user. */
   if (cp->fp_rd) dup_vnode(cp->fp_rd);
   if (cp->fp_wd) dup_vnode(cp->fp_wd);
+
+  unlock_proc(grp);
 }
 
 /*===========================================================================*

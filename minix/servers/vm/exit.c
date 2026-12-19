@@ -32,8 +32,14 @@ static void reset_vm_rusage(struct vmproc *vmp)
 
 void free_proc(struct vmproc *vmp)
 {
+#ifdef __x86_64__
+	/* Detach the user page tables before freeing the mapped frames. */
+	pt_free(&vmp->vm_pt);
+	map_free_proc(vmp);
+#else
 	map_free_proc(vmp);
 	pt_free(&vmp->vm_pt);
+#endif
 	region_init(&vmp->vm_regions_avl);
 #if VMSTATS
 	vmp->vm_bytecopies = 0;

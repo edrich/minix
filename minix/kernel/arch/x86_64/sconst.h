@@ -92,11 +92,16 @@
  * displ is the stack displacement. In case of an exception, there are two extra
  * value on the stack - error code and the exception number
  *
- * Unlike on i386 there are no segment registers to save or reload: the
- * kernel does not depend on the contents of %ds, %es, %fs or %gs.
+ * All paths here came from user mode. Nested kernel traps keep kernel GS.
  */
+#ifdef CONFIG_SMP
+#define ENTER_KERNEL_GS swapgs
+#else
+#define ENTER_KERNEL_GS
+#endif
 #define SAVE_PROCESS_CTX(displ, trapcode) \
 								\
+	ENTER_KERNEL_GS					;\
 	cld /* set the direction flag to a known state */	;\
 								\
 	push	%rbp					;\

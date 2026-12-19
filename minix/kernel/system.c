@@ -653,6 +653,12 @@ int sched_proc(struct proc *p, int priority, int quantum, int cpu, int niced)
 		return(EINVAL);
 	if (cpu != -1 && !(cpu_is_ready(cpu)))
 		return EBADCPU;
+#ifdef __x86_64__
+	/* Enforce the same BSP-only fallback as GET_MACHINE, even for
+	 * schedulers that request a CPU explicitly. */
+	if (!vm_smp_ready && cpu != -1 && (unsigned)cpu != bsp_cpu_id)
+		return EBADCPU;
+#endif
 #endif
 
 	/* In some cases, we might be rescheduling a runnable process. In such
